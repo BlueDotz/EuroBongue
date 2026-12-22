@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>EuroBongue</title>
+  <meta name="theme-color" content="#140a2e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="EuroBongue">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="phone">
+  <div class="screen center">
+    <div class="logo big">Euro<span>Bongue</span></div>
+    <p class="muted">Coloca cada canción de Eurovisión en su año.<br>Gana el primer equipo que junte las cartas.</p>
+    <a class="btn huge" href="tv.html" style="text-decoration:none">📺 Abrir la pantalla de juego</a>
+    <a class="btn ghost" href="play.html" style="text-decoration:none">📱 Unirme con un código</a>
+    <details class="panel" style="text-align:left">
+      <summary><b>Cómo se juega</b></summary>
+      <ul class="hint" style="line-height:1.6">
+        <li>Abre la pantalla de juego en la tele o en un ordenador con altavoces: ahí suena la música.</li>
+        <li>Cada jugador escanea el QR y entra en un equipo (hasta 4). El primero en entrar es el anfitrión.</li>
+        <li>En cada turno sale una carta y suena una canción. El equipo la coloca en su línea temporal según el año.</li>
+        <li>Si acierta la posición, se queda la carta. Si dos canciones son del mismo año, vale cualquier orden.</li>
+        <li>Token extra: acertar el país y el título, o el país y el cantante. Si la canción quedó última (nul points), otro token más.</li>
+        <li>Apuesta opcional: "fue la ganadora" (+1 token si aciertas, −1 si fallas).</li>
+        <li>Con 1 token puedes saltar la canción; con 3 tokens puedes canjearlos por una carta.</li>
+        <li>Todos votan la posición desde el móvil; decide el capitán. Máximo 5 tokens por equipo.</li>
+      </ul>
+    </details>
+    <p class="hint">En el iPhone: Compartir → "Añadir a pantalla de inicio".</p>
+  </div>
+  <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");</script>
+</body>
+</html>

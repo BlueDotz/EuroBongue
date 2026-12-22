@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>EuroBongue · Pantalla</title>
+  <meta name="theme-color" content="#140a2e">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+</head>
+<body class="tv">
+  <div id="app"></div>
+  <div class="yt-box" id="ytBox" hidden>
+    <div id="yt"></div>
+    <div class="yt-cover"><div class="eq"><i></i><i></i><i></i><i></i><i></i></div><span id="ytLabel">Música</span></div>
+  </div>
+  <div id="overlay"></div>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="js/tv.js"></script>
+</body>
+</html>

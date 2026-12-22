@@ -1,0 +1,648 @@
+// Pantalla general (TV) + motor del juego.
+// La TV es la única que decide: los móviles escriben propuestas y "acciones"; la TV las aplica.
+import { getDB, isLocalMode } from "./db.js";
+import {
+  SONGS, COUNTRIES, TEAM_COLORS, TEAM_NAMES, DEFAULT_SETTINGS, MODES, arr, flagHTML, placeText,
+  deckFor, shuffle, insertSorted, slotIsCorrect, matchTitle, matchArtist, roomFromURL, escapeHTML,
+  keepAwake, localBanner,
+} from "./common.js";
+
+const SPIN_MS = 3800;
+const $app = document.getElementById("app");
+const $overlay = document.getElementById("overlay");
+const $toast = document.getElementById("toast");
+
+let db, code, base, state = null;
+const processed = new Set();
+
+// ================= Inicio =================
+const urlRoom = roomFromURL();
+renderStart(urlRoom);
+
+function renderStart(room) {
+  $app.innerHTML = `
+    <div class="start-screen">
+      <div class="logo big">Euro<span>Bongue</span></div>
+      <p class="tagline">El juego de líneas temporales con canciones de Eurovisión</p>
+      <button class="btn huge" id="go">${room ? `Volver a la partida ${room}` : "Crear partida"}</button>
+      ${room ? `<button class="btn ghost" id="new">Crear una partida nueva</button>` : ""}
+      <p class="hint">Esta pantalla es la "mesa": muestra las cartas y hace sonar la música.<br>Ponla en la tele o en un ordenador con altavoces.</p>
+    </div>`;
+  document.getElementById("go").onclick = () => boot(room);
+  const n = document.getElementById("new");
+  if (n) n.onclick = () => boot(null);
+}
+
+async function boot(room) {
+  unlockAudio(); // el clic del usuario permite que luego suene la música
+  keepAwake();
+  db = await getDB();
+  localBanner(db);
+  if (!room || !(await db.get(`rooms/${room}/meta`))) room = await createRoom();
+  code = room;
+  base = `rooms/${code}`;
+  const url = new URL(location.href);
+  url.searchParams.set("room", code);
+  history.replaceState(null, "", url);
+  db.on(base, (v) => { state = v; onState(); });
+  setInterval(tick, 250);
+}
+
+async function createRoom() {
+  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  let c;
+  for (let i = 0; i < 20; i++) {
+    c = Array.from({ length: 4 }, () => letters[Math.floor(Math.random() * letters.length)]).join("");
+    if (!(await db.get(`rooms/${c}/meta`))) break;
+  }
+  await db.set(`rooms/${c}`, {
+    meta: { created: Date.now(), phase: "lobby", numTeams: 2 },
+    settings: DEFAULT_SETTINGS,
+    teams: TEAM_NAMES.map((name, i) => ({ name, color: TEAM_COLORS[i], tokens: 0 })),
+  });
+  return c;
+}
+
+// ================= Estado =================
+function teamsOf(s = state) { return arr(s?.teams); }
+function playersOf(s = state) { return Object.entries(s?.players || {}).map(([id, p]) => ({ id, ...p })); }
+function settings() { return { ...DEFAULT_SETTINGS, ...(state?.settings || {}) }; }
+function timeline(i) { return arr(state.teams?.[i]?.timeline); }
+
+function onState() {
+  if (!state) return;
+  housekeeping();
+  processNextAction();
+  syncMusic();
+  render();
+}
+
+// Anfitrión y capitanes siempre válidos.
+function housekeeping() {
+  const players = playersOf().sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+  const up = {};
+  if (players.length && !players.find((p) => p.id === state.meta.hostId)) up["meta/hostId"] = players[0].id;
+  const n = state.meta.numTeams || 2;
+  for (let i = 0; i < n; i++) {
+    const members = players.filter((p) => p.team === i);
+    const cap = state.teams?.[i]?.captain;
+    if (members.length && !members.find((p) => p.id === cap)) up[`teams/${i}/captain`] = members[0].id;
+    if (!members.length && cap) up[`teams/${i}/captain`] = null;
+  }
+  if (Object.keys(up).length) db.update(base, up);
+}
+
+function processNextAction() {
+  const acts = Object.entries(state.actions || {}).sort((a, b) => (a[1].ts || 0) - (b[1].ts || 0));
+  const next = acts.find(([k]) => !processed.has(k));
+  if (!next) return;
+  const [key, a] = next;
+  processed.add(key);
+  try { handleAction(a); } catch (e) { console.error(e); }
+  db.remove(`${base}/actions/${key}`);
+}
+
+function isCaptain(pid, team) { return state.teams?.[team]?.captain === pid; }
+function playerTeam(pid) { return state.players?.[pid]?.team; }
+
+function handleAction(a) {
+  const phase = state.meta.phase;
+  const turn = state.turn;
+  switch (a.type) {
+    case "start":
+      if (phase === "lobby" && a.pid === state.meta.hostId) startGame();
+      break;
+    case "claimCaptain": {
+      const t = playerTeam(a.pid);
+      if (t != null) db.update(base, { [`teams/${t}/captain`]: a.pid });
+      break;
+    }
+    case "confirm":
+      if (phase === "playing" && turn && ["listen", "answer"].includes(turn.stage) && isCaptain(a.pid, turn.team)) resolveTurn();
+      break;
+    case "skip":
+      if (phase === "playing" && turn && ["listen", "answer"].includes(turn.stage) && isCaptain(a.pid, turn.team)) {
+        const tokens = state.teams[turn.team].tokens || 0;
+        if (tokens >= 1) {
+          newCard(turn.team, { [`teams/${turn.team}/tokens`]: tokens - 1 });
+          toast(`${state.teams[turn.team].name} gasta 1 token y salta la canción`);
+        }
+      }
+      break;
+    case "exchange": {
+      const t = playerTeam(a.pid);
+      if (phase !== "playing" || t == null || !isCaptain(a.pid, t)) break;
+      if (turn && turn.team === t && turn.stage !== "reveal") break; // durante su propio turno, no
+      exchange(t);
+      break;
+    }
+    case "next":
+      if (phase === "playing" && turn?.stage === "reveal" && (a.pid === state.meta.hostId || isCaptain(a.pid, turn.team))) nextTurn();
+      break;
+    case "restart":
+      if (phase === "finished" && a.pid === state.meta.hostId) restart();
+      break;
+  }
+}
+
+// ================= Reglas =================
+function startGame() {
+  const s = settings();
+  const n = state.meta.numTeams || 2;
+  let deck = shuffle(deckFor(s));
+  const up = { "meta/phase": "playing", "meta/winner": null, settings: s, flash: null };
+  for (let i = 0; i < 4; i++) {
+    if (i < n) {
+      const c = deck.pop();
+      up[`teams/${i}/timeline`] = [c];
+      up[`teams/${i}/lastCard`] = c;
+      up[`teams/${i}/tokens`] = s.startTokens;
+    } else {
+      up[`teams/${i}/timeline`] = null;
+    }
+  }
+  const order = Array.from({ length: n }, (_, i) => i);
+  const first = Math.floor(Math.random() * n);
+  up.game = { deck, order, turnIdx: first, turnNo: 0 };
+  up.turn = null;
+  db.update(base, up).then(() => newCard(first, {}, deck, 0));
+}
+
+// Saca una carta nueva para `team` (turno nuevo, salto o canción no disponible).
+function newCard(team, extra = {}, deck = arr(state.game.deck), turnNo = state.game.turnNo || 0) {
+  if (!deck.length) { finish(extra); return; }
+  deck = deck.slice();
+  const card = deck.pop();
+  db.update(base, {
+    ...extra,
+    "game/deck": deck,
+    "game/turnNo": turnNo + 1,
+    turn: { team, card, stage: "spin", turnNo: turnNo + 1, left: null, ytIndex: 0 },
+  });
+}
+
+function resolveTurn(timeout = false) {
+  const turn = state.turn;
+  const s = settings();
+  const team = state.teams[turn.team];
+  const tl = timeline(turn.team);
+  const song = SONGS[turn.card];
+  let slot = turn.choice?.slot;
+  let placed = false;
+
+  if (s.easy) {
+    const ref = SONGS[team.lastCard ?? tl[tl.length - 1]];
+    const dir = turn.choice?.dir;
+    placed = !!dir && (dir === "before" ? song.year <= ref.year : song.year >= ref.year);
+  } else {
+    if (slot == null && timeout) {
+      // sin elección del capitán: la posición más votada por el equipo
+      const votes = {};
+      for (const v of Object.values(turn.proposals || {})) votes[v] = (votes[v] || 0) + 1;
+      const best = Object.entries(votes).sort((a, b) => b[1] - a[1])[0];
+      if (best) slot = Number(best[0]);
+    }
+    placed = slotIsCorrect(tl, slot, turn.card);
+  }
+
+  const g = turn.guess || {};
+  const countryOk = g.country === song.cc;
+  const titleOk = matchTitle(g.title, song.title);
+  const artistOk = matchArtist(g.artist, song.artist);
+  let gain = 0;
+  const notes = [];
+  if (countryOk && (titleOk || artistOk)) {
+    gain += 1; notes.push("+1 token por país y " + (titleOk ? "título" : "cantante"));
+    if (song.place === 0) { gain += 1; notes.push("+1 token extra: ¡era una nul points!"); }
+  }
+  if (turn.winnerBet) {
+    if (song.place === 1) { gain += 1; notes.push("+1 token: ¡sí fue ganadora!"); }
+    else { gain -= 1; notes.push("−1 token: no fue la ganadora"); }
+  }
+  const before = team.tokens || 0;
+  const tokens = Math.max(0, Math.min(s.maxTokens, before + gain));
+  if (before + gain > s.maxTokens) notes.push(`Máximo ${s.maxTokens} tokens`);
+
+  const newTl = placed ? insertSorted(tl, turn.card) : tl;
+  const up = {
+    [`teams/${turn.team}/tokens`]: tokens,
+    "turn/stage": "reveal",
+    "turn/left": null,
+    "turn/result": { placed, slot: slot ?? null, countryOk, titleOk, artistOk, delta: tokens - before, notes, timeout },
+  };
+  if (placed) { up[`teams/${turn.team}/timeline`] = newTl; up[`teams/${turn.team}/lastCard`] = turn.card; }
+  if (newTl.length >= s.cardsToWin) up["meta/winner"] = turn.team;
+  db.update(base, up);
+}
+
+function nextTurn() {
+  if (state.meta.winner != null) { finish(); return; }
+  const g = state.game;
+  const order = arr(g.order);
+  const turnIdx = (g.turnIdx + 1) % order.length;
+  db.update(base, { "game/turnIdx": turnIdx }).then(() => newCard(order[turnIdx]));
+}
+
+function exchange(t) {
+  const s = settings();
+  const team = state.teams[t];
+  if ((team.tokens || 0) < s.exchangeCost) return;
+  const deck = arr(state.game.deck).slice();
+  if (!deck.length) return;
+  const card = deck.pop();
+  const tl = insertSorted(timeline(t), card);
+  const up = {
+    "game/deck": deck,
+    [`teams/${t}/tokens`]: team.tokens - s.exchangeCost,
+    [`teams/${t}/timeline`]: tl,
+    [`teams/${t}/lastCard`]: card,
+    flash: { type: "exchange", team: t, card, ts: Date.now() },
+  };
+  if (tl.length >= s.cardsToWin) up["meta/winner"] = t;
+  db.update(base, up);
+  if (tl.length >= s.cardsToWin && state.turn?.stage !== "reveal") setTimeout(() => finish(), 6000);
+}
+
+function finish(extra = {}) {
+  let winner = state.meta.winner;
+  if (winner == null) {
+    // se acabó la baraja: gana quien tenga más cartas (desempata por tokens)
+    const n = state.meta.numTeams || 2;
+    const ranking = Array.from({ length: n }, (_, i) => i)
+      .sort((a, b) => timeline(b).length - timeline(a).length || (state.teams[b].tokens || 0) - (state.teams[a].tokens || 0));
+    winner = ranking[0];
+  }
+  db.update(base, { ...extra, "meta/phase": "finished", "meta/winner": winner, "turn/stage": "done", "turn/left": null });
+}
+
+function restart() {
+  const up = { "meta/phase": "lobby", "meta/winner": null, game: null, turn: null, flash: null };
+  for (let i = 0; i < 4; i++) { up[`teams/${i}/timeline`] = null; up[`teams/${i}/tokens`] = 0; up[`teams/${i}/lastCard`] = null; }
+  db.update(base, up);
+}
+
+// ================= Reloj =================
+let clock = { key: null, end: 0, lastLeft: null };
+function tick() {
+  if (!state || state.meta.phase !== "playing" || !state.turn) return;
+  const t = state.turn;
+  const key = `${t.turnNo}:${t.stage}`;
+  const s = settings();
+  if (clock.key !== key) {
+    const dur = t.stage === "spin" ? SPIN_MS / 1000 : t.stage === "listen" ? s.listenSeconds : t.stage === "answer" ? s.answerSeconds : 0;
+    const left = t.left != null && t.stage !== "spin" ? t.left : dur; // si la TV se recarga, continúa
+    clock = { key, end: Date.now() + left * 1000, lastLeft: null };
+  }
+  if (!["spin", "listen", "answer"].includes(t.stage)) return;
+  const left = Math.max(0, Math.ceil((clock.end - Date.now()) / 1000));
+  if (t.stage !== "spin" && left !== clock.lastLeft) {
+    clock.lastLeft = left;
+    if (t.left !== left) db.update(base, { "turn/left": left });
+  }
+  if (Date.now() >= clock.end && clock.key === key) {
+    clock.key = key + ":done";
+    if (t.stage === "spin") {
+      if (s.listenSeconds > 0) db.update(base, { "turn/stage": "listen", "turn/left": s.listenSeconds });
+      else db.update(base, { "turn/stage": "answer", "turn/left": s.answerSeconds });
+    } else if (t.stage === "listen") {
+      db.update(base, { "turn/stage": "answer", "turn/left": s.answerSeconds });
+    } else if (t.stage === "answer") {
+      resolveTurn(true);
+    }
+  }
+}
+
+// ================= Música (YouTube, solo audio) =================
+let player = null, playerReady = false, ytQueue = null, nowPlaying = null, muted = false;
+
+function unlockAudio() {
+  if (window.YT && window.YT.Player) { createPlayer(); return; }
+  window.onYouTubeIframeAPIReady = createPlayer;
+  const s = document.createElement("script");
+  s.src = "https://www.youtube.com/iframe_api";
+  document.head.appendChild(s);
+}
+
+function createPlayer() {
+  if (player) return;
+  player = new YT.Player("yt", {
+    width: 240, height: 135,
+    playerVars: { controls: 0, disablekb: 1, modestbranding: 1, rel: 0, playsinline: 1, fs: 0, iv_load_policy: 3 },
+    events: {
+      onReady: () => { playerReady = true; if (ytQueue) { const q = ytQueue; ytQueue = null; playSong(q.card, q.idx); } },
+      onError: onYTError,
+    },
+  });
+}
+
+function playSong(cardId, idx = 0) {
+  const song = SONGS[cardId];
+  if (!playerReady) { ytQueue = { card: cardId, idx }; return; }
+  const id = song.yt[idx];
+  nowPlaying = { card: cardId, idx };
+  document.getElementById("ytBox").hidden = false;
+  placeMusicBox();
+  player.loadVideoById({ videoId: id, startSeconds: settings().startOffset });
+  if (muted) player.mute(); else player.unMute();
+  player.setVolume(100);
+}
+
+function stopSong() {
+  nowPlaying = null;
+  if (playerReady) player.stopVideo();
+  document.getElementById("ytBox").hidden = true;
+}
+
+function onYTError() {
+  if (!nowPlaying) return;
+  const song = SONGS[nowPlaying.card];
+  if (nowPlaying.idx + 1 < song.yt.length) { playSong(nowPlaying.card, nowPlaying.idx + 1); return; }
+  // ningún vídeo funciona: carta nueva gratis
+  const t = state.turn;
+  if (t && t.card === nowPlaying.card && ["listen", "answer"].includes(t.stage)) {
+    toast("Esa canción no se puede reproducir. ¡Carta nueva gratis!");
+    newCard(t.team);
+  }
+}
+
+let musicKey = null;
+function syncMusic() {
+  const t = state.turn;
+  const playing = state.meta.phase === "playing" && t && ["listen", "answer", "reveal"].includes(t.stage);
+  const key = playing ? `${t.turnNo}:${t.card}` : null;
+  if (key === musicKey) return;
+  musicKey = key;
+  if (key) playSong(t.card); else stopSong();
+}
+
+// para depurar desde la consola
+window.ebDebug = () => ({ ready: playerReady, state: player?.getPlayerState?.(), video: player?.getVideoData?.(), time: player?.getCurrentTime?.(), muted: player?.isMuted?.() });
+
+// La caja de música (con el vídeo tapado) se coloca sobre el hueco reservado en la cabecera.
+function placeMusicBox() {
+  const box = document.getElementById("ytBox");
+  const slot = document.getElementById("musicSlot");
+  if (!slot || !nowPlaying) { box.style.visibility = "hidden"; return; }
+  const r = slot.getBoundingClientRect();
+  Object.assign(box.style, { visibility: "visible", left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px" });
+}
+window.addEventListener("resize", () => placeMusicBox());
+
+window.toggleMute = () => {
+  muted = !muted;
+  if (playerReady) muted ? player.mute() : player.unMute();
+  render();
+};
+
+// ================= Pintar =================
+function qrSVG(text) {
+  const q = qrcode(0, "M");
+  q.addData(text);
+  q.make();
+  return q.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+}
+
+function joinURL() {
+  const u = new URL("play.html", location.href);
+  u.search = `?room=${code}` + (isLocalMode() && new URLSearchParams(location.search).has("local") ? "&local" : "");
+  return u.toString();
+}
+
+function render() {
+  if (!state) return;
+  const phase = state.meta.phase;
+  if (phase === "lobby") renderLobby();
+  else renderGame();
+  renderOverlay();
+  renderFlash();
+  placeMusicBox();
+}
+
+function renderLobby() {
+  const n = state.meta.numTeams || 2;
+  const players = playersOf();
+  const url = joinURL();
+  $app.innerHTML = `
+    <div class="lobby">
+      <div class="lobby-left">
+        <div class="logo">Euro<span>Bongue</span></div>
+        <div class="qr">${qrSVG(url)}</div>
+        <div class="code-label">Escanea para unirte · Sala <b>${code}</b></div>
+        <div class="url">${escapeHTML(url.replace(/^https?:\/\//, ""))}</div>
+      </div>
+      <div class="lobby-right">
+        <h2>Equipos</h2>
+        <div class="lobby-teams n${n}">
+          ${teamsOf().slice(0, n).map((t, i) => `
+            <div class="lobby-team" style="--c:${t.color}">
+              <h3>${escapeHTML(t.name)}</h3>
+              <ul>${players.filter((p) => p.team === i).map((p) => `
+                <li>${p.id === t.captain ? "⭐ " : ""}${escapeHTML(p.name)}${p.id === state.meta.hostId ? " <small>(anfitrión)</small>" : ""}</li>`).join("") || `<li class="empty">Esperando jugadores…</li>`}
+              </ul>
+            </div>`).join("")}
+        </div>
+        <div class="lobby-info">
+          <div><b>Modo:</b> ${escapeHTML(modeLabel())}${settings().easy ? " · fácil" : ""} · <b>${deckFor(settings()).length}</b> canciones</div>
+          <div><b>Para ganar:</b> ${settings().cardsToWin} cartas</div>
+          <p class="hint">El primero en unirse es el anfitrión: configura la partida y la empieza desde su móvil.</p>
+        </div>
+      </div>
+    </div>
+    ${muteButton()}`;
+}
+
+function modeLabel() {
+  const s = settings();
+  return s.mode === "decade" ? `Años ${String(s.decade).slice(2)}` : MODES[s.mode];
+}
+
+function muteButton() {
+  return `<button class="mute" onclick="toggleMute()" title="Sonido">${muted ? "🔇" : "🔊"}</button>`;
+}
+
+function cardHTML(id, extra = "") {
+  const s = SONGS[id];
+  return `<div class="card ${extra}" title="${escapeHTML(s.artist)} – ${escapeHTML(s.title)}">
+    <div class="card-year">${s.year}</div>
+    ${flagHTML(s.cc)}
+    <div class="card-artist">${escapeHTML(s.artist)}</div>
+    <div class="card-title">${escapeHTML(s.title)}</div>
+  </div>`;
+}
+
+function renderGame() {
+  const n = state.meta.numTeams || 2;
+  const s = settings();
+  const t = state.turn;
+  const active = t?.team;
+  const stageText = !t ? "" : {
+    spin: "Sacando carta…",
+    listen: "¡Escuchad!",
+    answer: "¡A colocar la carta!",
+    reveal: "Resultado",
+    done: "Fin de la partida",
+  }[t.stage] || "";
+  const left = t?.left;
+  const total = t?.stage === "listen" ? s.listenSeconds : s.answerSeconds;
+  $app.innerHTML = `
+    <header class="tv-head">
+      <div class="logo small">Euro<span>Bongue</span></div>
+      <div class="turn-info" style="--c:${active != null ? state.teams[active].color : "#fff"}">
+        ${t && state.meta.phase === "playing" ? `<span class="who">Turno de <b>${escapeHTML(state.teams[active].name)}</b></span><span class="stage">${stageText}</span>` : ""}
+      </div>
+      <div class="music-slot" id="musicSlot"></div>
+      ${left != null && ["listen", "answer"].includes(t?.stage) ? timerHTML(left, total, t.stage) : `<div class="timer-ph"></div>`}
+      <div class="head-right">
+        <div class="deck-count">🂠 ${arr(state.game?.deck).length}</div>
+        <div class="mini-qr">${qrSVG(joinURL())}<span>${code}</span></div>
+      </div>
+    </header>
+    <main class="teams n${n}" style="--n:${n};--cols:${Math.max(8, s.cardsToWin + 1)}">
+      ${teamsOf().slice(0, n).map((team, i) => teamRow(team, i, i === active)).join("")}
+    </main>
+    ${muteButton()}`;
+}
+
+function timerHTML(left, total, stage) {
+  const pct = total ? left / total : 0;
+  const R = 34, C = 2 * Math.PI * R;
+  return `<div class="timer ${stage} ${left <= 10 && stage === "answer" ? "urgent" : ""}">
+    <svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="${R}" class="bg"/><circle cx="40" cy="40" r="${R}" class="fg" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct)}"/></svg>
+    <span>${left}</span><small>${stage === "listen" ? "escucha" : "seg"}</small>
+  </div>`;
+}
+
+function teamRow(team, i, isActive) {
+  const s = settings();
+  const tl = arr(team.timeline);
+  const t = state.turn;
+  const showGhost = isActive && t && ["listen", "answer"].includes(t.stage);
+  const slot = t?.choice?.slot;
+  const cards = tl.map((id) => cardHTML(id, t?.stage === "reveal" && isActive && t.result?.placed && id === t.card ? "new" : ""));
+  if (showGhost && !s.easy && slot != null && slot <= tl.length) cards.splice(slot, 0, `<div class="card ghost"><div class="q">?</div></div>`);
+  const tokens = team.tokens || 0;
+  return `
+    <section class="team-row ${isActive ? "active" : ""}" style="--c:${team.color}">
+      <div class="team-head">
+        <h3>${escapeHTML(team.name)}</h3>
+        <div class="score"><b>${tl.length}</b>/${s.cardsToWin}</div>
+        <div class="progress"><i style="width:${Math.min(100, (tl.length / s.cardsToWin) * 100)}%"></i></div>
+        <div class="tokens" title="Tokens">${Array.from({ length: s.maxTokens }, (_, k) => `<i class="${k < tokens ? "on" : ""}"></i>`).join("")}</div>
+      </div>
+      <div class="timeline">${cards.join("")}</div>
+    </section>`;
+}
+
+let overlayKey = null;
+function renderOverlay() {
+  const t = state.turn;
+  const phase = state.meta.phase;
+  let key = null;
+  if (phase === "finished") key = "finished";
+  else if (phase === "playing" && t?.stage === "spin") key = `spin:${t.turnNo}`;
+  else if (phase === "playing" && t?.stage === "reveal") key = `reveal:${t.turnNo}`;
+  if (key === overlayKey) return;
+  overlayKey = key;
+  if (!key) { $overlay.innerHTML = ""; $overlay.className = ""; return; }
+  if (key.startsWith("spin")) showSpin();
+  else if (key.startsWith("reveal")) showReveal();
+  else showFinished();
+}
+
+function showSpin() {
+  const ccs = Object.keys(COUNTRIES);
+  const N = 36, stop = 31;
+  const items = Array.from({ length: N }, (_, i) => {
+    if (i === stop) return `<div class="spin-card final"><div class="logo tiny">Euro<span>Bongue</span></div><div class="q">?</div></div>`;
+    const cc = ccs[Math.floor(Math.random() * ccs.length)];
+    const yr = 1956 + Math.floor(Math.random() * 70);
+    return `<div class="spin-card">${flagHTML(cc)}<div class="card-year">${i % 3 ? "????" : yr}</div></div>`;
+  }).join("");
+  const team = state.teams[state.turn.team];
+  $overlay.className = "show";
+  $overlay.innerHTML = `
+    <div class="spin-modal" style="--c:${team.color}">
+      <h2>Carta para <b>${escapeHTML(team.name)}</b></h2>
+      <div class="spin-window"><div class="spin-strip" id="strip">${items}</div><div class="spin-marker"></div></div>
+    </div>`;
+  const strip = document.getElementById("strip");
+  requestAnimationFrame(() => {
+    const card = strip.children[0];
+    const w = card.getBoundingClientRect().width + 16; // ancho + margen
+    const win = strip.parentElement.getBoundingClientRect().width;
+    const target = stop * w - (win / 2 - w / 2) + 8;
+    strip.style.transition = `transform ${SPIN_MS / 1000 - 0.8}s cubic-bezier(.1,.7,.15,1)`;
+    strip.style.transform = `translateX(-${target}px)`;
+    setTimeout(() => strip.children[stop].classList.add("pop"), SPIN_MS - 700);
+  });
+}
+
+function showReveal() {
+  const t = state.turn;
+  const r = t.result || {};
+  const song = SONGS[t.card];
+  const team = state.teams[t.team];
+  const ok = (b) => (b ? "✅" : "❌");
+  const g = t.guess || {};
+  $overlay.className = "show reveal-mode";
+  $overlay.innerHTML = `
+    <div class="reveal ${r.placed ? "good" : "bad"}" style="--c:${team.color}">
+      <div class="reveal-card">
+        <div class="card-year">${song.year}</div>
+        ${flagHTML(song.cc, "flag big")}
+        <div class="country">${COUNTRIES[song.cc]}</div>
+        <div class="card-artist">${escapeHTML(song.artist)}</div>
+        <div class="card-title">«${escapeHTML(song.title)}»</div>
+        <div class="place">${placeText(song)}</div>
+      </div>
+      <div class="reveal-info">
+        <h2>${r.placed ? "¡Bien colocada!" : r.timeout && r.slot == null ? "¡Se acabó el tiempo!" : "¡Fallo!"}</h2>
+        <p class="team-name">${escapeHTML(team.name)}</p>
+        <ul class="checks">
+          <li>${ok(r.countryOk)} País${g.country ? `: ${COUNTRIES[g.country] || g.country}` : ""}</li>
+          <li>${ok(r.titleOk)} Título${g.title ? `: «${escapeHTML(g.title)}»` : ""}</li>
+          <li>${ok(r.artistOk)} Cantante${g.artist ? `: ${escapeHTML(g.artist)}` : ""}</li>
+          ${t.winnerBet ? `<li>${ok(song.place === 1)} Apostó a que fue ganadora</li>` : ""}
+        </ul>
+        ${(r.notes || []).length ? `<div class="notes">${arr(r.notes).map((x) => `<div>${escapeHTML(x)}</div>`).join("")}</div>` : ""}
+        ${state.meta.winner != null ? `<div class="winner-soon">🏆 ¡${escapeHTML(state.teams[state.meta.winner].name)} llega a ${settings().cardsToWin} cartas!</div>` : ""}
+        <p class="hint">El anfitrión o el capitán pasa al siguiente turno desde el móvil</p>
+      </div>
+    </div>`;
+}
+
+function showFinished() {
+  const w = state.meta.winner;
+  const team = state.teams[w];
+  const n = state.meta.numTeams || 2;
+  const ranking = Array.from({ length: n }, (_, i) => i).sort((a, b) => timeline(b).length - timeline(a).length);
+  $overlay.className = "show";
+  $overlay.innerHTML = `
+    <div class="finished" style="--c:${team.color}">
+      <div class="confetti">${Array.from({ length: 60 }, () => `<i style="left:${Math.random() * 100}%;animation-delay:${Math.random() * 3}s;background:${TEAM_COLORS[Math.floor(Math.random() * 4)]}"></i>`).join("")}</div>
+      <div class="douze">12 points go to…</div>
+      <h1>${escapeHTML(team.name)}</h1>
+      <ol>${ranking.map((i) => `<li style="--c:${state.teams[i].color}"><b>${escapeHTML(state.teams[i].name)}</b> · ${timeline(i).length} cartas · ${state.teams[i].tokens || 0} tokens</li>`).join("")}</ol>
+      <p class="hint">El anfitrión puede empezar otra partida desde su móvil</p>
+    </div>`;
+}
+
+let flashTs = 0;
+function renderFlash() {
+  const f = state.flash;
+  if (!f || f.ts === flashTs) return;
+  flashTs = f.ts;
+  if (Date.now() - f.ts > 10000) return;
+  if (f.type === "exchange") {
+    const s = SONGS[f.card];
+    toast(`${state.teams[f.team].name} canjea ${settings().exchangeCost} tokens por una carta: ${s.year} · ${s.artist}`);
+  }
+}
+
+let toastTimer;
+function toast(msg) {
+  $toast.textContent = msg;
+  $toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($toast.hidden = true), 5000);
+}
