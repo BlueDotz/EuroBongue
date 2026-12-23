@@ -206,20 +206,14 @@ function resolveTurn(timeout = false) {
   let slot = turn.choice?.slot;
   let placed = false;
 
-  if (s.easy) {
-    const ref = SONGS[team.lastCard ?? tl[tl.length - 1]];
-    const dir = turn.choice?.dir;
-    placed = !!dir && (dir === "before" ? song.year <= ref.year : song.year >= ref.year);
-  } else {
-    if (slot == null && timeout) {
-      // sin elección del capitán: la posición más votada por el equipo
-      const votes = {};
-      for (const v of Object.values(turn.proposals || {})) votes[v] = (votes[v] || 0) + 1;
-      const best = Object.entries(votes).sort((a, b) => b[1] - a[1])[0];
-      if (best) slot = Number(best[0]);
-    }
-    placed = slotIsCorrect(tl, slot, turn.card);
+  if (slot == null && timeout) {
+    // sin elección del capitán: la posición más votada por el equipo
+    const votes = {};
+    for (const v of Object.values(turn.proposals || {})) votes[v] = (votes[v] || 0) + 1;
+    const best = Object.entries(votes).sort((a, b) => b[1] - a[1])[0];
+    if (best) slot = Number(best[0]);
   }
+  placed = slotIsCorrect(tl, slot, turn.card);
 
   const g = turn.guess || {};
   const countryOk = g.country === song.cc;
@@ -555,7 +549,7 @@ function renderLobby() {
             </div>`).join("")}
         </div>
         <div class="lobby-info">
-          <div><b>Modo:</b> ${escapeHTML(modeLabel())}${settings().easy ? " · fácil" : ""} · <b>${deckFor(settings()).length}</b> canciones</div>
+          <div><b>Modo:</b> ${escapeHTML(modeLabel())} · <b>${deckFor(settings()).length}</b> canciones</div>
           <div><b>Para ganar:</b> ${settings().cardsToWin} cartas</div>
           <p class="hint">El primero en unirse es el anfitrión: configura la partida y la empieza desde su móvil.</p>
         </div>
@@ -640,7 +634,7 @@ function teamRow(team, i, isActive) {
   const showGhost = isActive && t && ["listen", "answer"].includes(t.stage);
   const slot = t?.choice?.slot;
   const cards = tl.map((id) => cardHTML(id, t?.stage === "reveal" && isActive && t.result?.placed && id === t.card ? "new" : ""));
-  if (showGhost && !s.easy && slot != null && slot <= tl.length) cards.splice(slot, 0, `<div class="card ghost"><div class="q">?</div></div>`);
+  if (showGhost && slot != null && slot <= tl.length) cards.splice(slot, 0, `<div class="card ghost"><div class="q">?</div></div>`);
   const tokens = team.tokens || 0;
   return `
     <section class="team-row ${isActive ? "active" : ""}" style="--c:${team.color}">

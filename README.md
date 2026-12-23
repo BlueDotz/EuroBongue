@@ -16,7 +16,7 @@ Juego de líneas temporales para jugar en grupo con canciones de Eurovisión. Un
 - **Saltar canción**: cuesta 1 token.
 - **Canjear tokens**: con 3 tokens, el capitán puede cambiarlos por una carta, fuera del turno de su equipo.
 - Máximo **5 tokens** por equipo. Gana el primer equipo que junta **12 cartas**.
-- Modos de partida: todas las canciones, solo ganadoras, solo top 10, desde el año 2000, por décadas, y un **modo fácil** en el que basta con decir si la canción es anterior o posterior a la última carta.
+- Modos de partida: todas las canciones, solo ganadoras, solo top 10, desde el año 2000, y por décadas. La carta se coloca en su sitio entre todas las de tu línea temporal: con N cartas hay N+1 huecos.
 
 ## Catálogo
 

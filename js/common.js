@@ -23,7 +23,6 @@ export const TEAM_NAMES = ["Equipo Rosa", "Equipo Azul", "Equipo Oro", "Equipo V
 export const DEFAULT_SETTINGS = {
   mode: "all",          // all | winners | top10 | since2000 | decade
   decade: 2010,
-  easy: false,          // modo fácil: antes o después
   cardsToWin: 12,
   startTokens: 2,
   maxTokens: 5,
@@ -171,7 +170,7 @@ export async function keepAwake() {
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && wakeLock) keepAwake(); });
 
 // Versión del juego: súbela (y la de version.json) en cada publicación.
-export const VERSION = 3;
+export const VERSION = 4;
 const APP_FILES = ["index.html", "tv.html", "play.html", "css/style.css", "js/tv.js", "js/play.js", "js/common.js",
   "js/songs.js", "js/db.js", "js/firebase-config.js", "manifest.webmanifest"];
 

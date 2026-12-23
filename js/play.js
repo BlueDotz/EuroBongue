@@ -191,7 +191,6 @@ function renderHostSettings() {
         <select id="mode">${Object.entries(MODES).map(([k, v]) => opt(k, s.mode, v)).join("")}</select>
       </label>
       ${s.mode === "decade" ? `<label class="field">Década<select id="decade">${[1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020].map((d) => opt(d, s.decade, `Años ${String(d).slice(2)}`)).join("")}</select></label>` : ""}
-      <label class="check"><input type="checkbox" id="easy" ${s.easy ? "checked" : ""}> Modo fácil (solo decir si es anterior o posterior)</label>
       <div class="grid2">
         <label class="field">Cartas para ganar<select id="cardsToWin">${[6, 8, 10, 12, 15].map((v) => opt(v, s.cardsToWin, v)).join("")}</select></label>
         <label class="field">Tokens iniciales<select id="startTokens">${[0, 1, 2, 3].map((v) => opt(v, s.startTokens, v)).join("")}</select></label>
@@ -214,7 +213,7 @@ function renderHostSettings() {
     const el = document.getElementById(id);
     if (el) el.onchange = () => db.update(base, { [`settings/${id}`]: el.type === "checkbox" ? el.checked : conv(el.value) });
   };
-  bind("mode", String); bind("decade"); bind("easy"); bind("cardsToWin"); bind("startTokens");
+  bind("mode", String); bind("decade"); bind("cardsToWin"); bind("startTokens");
   bind("listenSeconds"); bind("answerSeconds"); bind("exchangeCost"); bind("maxTokens");
   document.getElementById("start").onclick = () => act("start");
 }
@@ -257,7 +256,7 @@ function renderGame() {
 
   if (t.stage === "reveal") { renderRevealPhone(t); return; }
   if (active && ["listen", "answer"].includes(t.stage)) {
-    if (s.easy) renderEasyChoice(t); else renderSlots(t);
+    renderSlots(t);
     renderGuess(t);
     renderActiveActions(t);
   } else {
@@ -299,25 +298,6 @@ function renderSlots(t) {
     const up = { [`turn/proposals/${pid}`]: slot };
     if (cap) up["turn/choice"] = { slot };
     db.update(base, up);
-  }));
-}
-
-function renderEasyChoice(t) {
-  const team_ = team(t.team);
-  const line = tl(t.team);
-  const ref = team_.lastCard ?? line[line.length - 1];
-  const cap = isCaptainOf(t.team);
-  const dir = t.choice?.dir;
-  section("gmain", `
-    <p class="label">¿La canción es anterior o posterior a esta?</p>
-    <div class="ptl">${miniCard(ref, "ref")}</div>
-    <div class="row easy">
-      <button class="btn ${dir === "before" ? "" : "ghost"}" data-dir="before" ${cap ? "" : "disabled"}>⬅ Anterior</button>
-      <button class="btn ${dir === "after" ? "" : "ghost"}" data-dir="after" ${cap ? "" : "disabled"}>Posterior ➡</button>
-    </div>
-    ${cap ? "" : `<p class="hint">Decide el capitán.</p>`}`);
-  document.querySelectorAll("[data-dir]").forEach((b) => (b.onclick = () => {
-    if (state.turn?.turnNo === t.turnNo) db.update(base, { "turn/choice": { dir: b.dataset.dir } });
   }));
 }
 
@@ -373,9 +353,9 @@ function renderActiveActions(t) {
     return;
   }
   const tokens = team(t.team).tokens || 0;
-  const ready = s.easy ? !!t.choice?.dir : t.choice?.slot != null;
+  const ready = t.choice?.slot != null;
   section("gactions", `
-    <button class="btn huge" id="confirm" ${ready ? "" : "disabled"}>${ready ? "Confirmar respuesta" : s.easy ? "Elige anterior o posterior" : "Elige dónde colocarla"}</button>
+    <button class="btn huge" id="confirm" ${ready ? "" : "disabled"}>${ready ? "Confirmar respuesta" : "Elige dónde colocarla"}</button>
     <button class="btn ghost" id="skip" ${tokens >= 1 ? "" : "disabled"}>Saltar canción (1 token)</button>`);
   document.getElementById("confirm").onclick = () => {
     // manda lo último que se haya escrito antes de confirmar

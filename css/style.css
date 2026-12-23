@@ -35,7 +35,6 @@ input, select { font: inherit; }
 .btn.huge { font-size: 22px; padding: 18px; }
 .link { background: none; border: 0; color: var(--cyan); text-decoration: underline; padding: 0; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; }
-.row.easy .btn { flex: 1; }
 
 .hint { color: var(--muted); font-size: 14px; }
 .muted { color: var(--muted); }
