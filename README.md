@@ -4,7 +4,7 @@ Juego de líneas temporales para jugar en grupo con canciones de Eurovisión. Un
 
 ## Cómo se juega
 
-- **Pantalla de juego (`tv.html`)**: crea la sala y muestra un QR. Ahí se ven los equipos, sus cartas y sus tokens. Por ahí suena la música (solo audio: el vídeo de YouTube queda tapado).
+- **Pantalla de juego (`tv.html`)**: crea la sala y muestra un QR. Ahí se ven los equipos, sus cartas y sus tokens. Por ahí suena la música: la previsualización de 30 s de iTunes (sin anuncios) y, si una canción no está, YouTube con el vídeo tapado. La cuenta atrás no empieza hasta que la canción suena, así que los anuncios no gastan tiempo. El anfitrión (o la pantalla) puede terminar la partida en cualquier momento: gana el equipo con más cartas.
 - **Móviles (`play.html`)**: cada jugador escanea el QR, escribe su nombre y elige equipo (de 2 a 4 equipos). El primero en entrar es el **anfitrión**: configura la partida y la empieza.
 - Cada equipo empieza con una carta descubierta y con 2 tokens.
 - En cada turno sale una carta con animación y suena la canción. Hay unos segundos de escucha y después **60 segundos** de cuenta atrás.
@@ -16,17 +16,18 @@ Juego de líneas temporales para jugar en grupo con canciones de Eurovisión. Un
 - **Saltar canción**: cuesta 1 token.
 - **Canjear tokens**: con 3 tokens, el capitán puede cambiarlos por una carta, fuera del turno de su equipo.
 - Máximo **5 tokens** por equipo. Gana el primer equipo que junta **12 cartas**.
-- Modos de partida: todas las canciones, solo ganadoras, desde el año 2000, por décadas, y un **modo fácil** en el que basta con decir si la canción es anterior o posterior a la última carta.
+- Modos de partida: todas las canciones, solo ganadoras, solo top 10, desde el año 2000, por décadas, y un **modo fácil** en el que basta con decir si la canción es anterior o posterior a la última carta.
 
 ## Catálogo
 
-`js/songs.js` tiene 234 canciones:
+`js/songs.js` tiene 379 canciones:
 
 - El top 10 completo de 2008 a 2025 (en 2020 no hubo festival).
 - Todas las ganadoras desde 1956 (en 1969 hubo cuatro).
 - 9 canciones "nul points" o que quedaron últimas.
+- 145 canciones más de 2006 a 2025 sacadas de una biblioteca de Apple Music (`tools/library_src.py`), muchas fuera del top 10 o eliminadas en semifinal. Su año, país y puesto están comprobados en Wikipedia (`tools/check_wiki.py`, `tools/add_library.py`).
 
-Cada canción tiene hasta 3 vídeos de YouTube, comprobados para que se puedan reproducir dentro de la web, casi todos del canal oficial de Eurovisión. Si uno falla, el juego prueba el siguiente; si fallan todos, saca otra carta gratis.
+351 de las 379 canciones tienen la previsualización de iTunes (`tools/fetch_itunes.py` y `tools/merge_itunes.py`). Además, cada canción tiene hasta 3 vídeos de YouTube de reserva, comprobados para que se puedan reproducir dentro de la web, casi todos del canal oficial de Eurovisión. Si uno falla, el juego prueba el siguiente; si fallan todos, saca otra carta gratis.
 
 Para añadir canciones, edita `tools/songs_src.py` y ejecuta `python3 tools/fetch_yt.py`. Después convierte `tools/songs_yt.json` en `js/songs.js` (o pídeselo a Claude).
 

@@ -56,7 +56,7 @@ async function createRoom() {
     if (!(await db.get(`rooms/${c}/meta`))) break;
   }
   await db.set(`rooms/${c}`, {
-    meta: { created: Date.now(), phase: "lobby", numTeams: 2 },
+    meta: { created: Date.now(), phase: "lobby", numTeams: 2, catalog: SONGS.length },
     settings: DEFAULT_SETTINGS,
     teams: TEAM_NAMES.map((name, i) => ({ name, color: TEAM_COLORS[i], tokens: 0 })),
   });
@@ -142,6 +142,9 @@ function handleAction(a) {
     case "restart":
       if (phase === "finished" && a.pid === state.meta.hostId) restart();
       break;
+    case "end":
+      if (phase === "playing" && a.pid === state.meta.hostId) finish({ "meta/endedEarly": true });
+      break;
   }
 }
 
@@ -150,7 +153,7 @@ function startGame() {
   const s = settings();
   const n = state.meta.numTeams || 2;
   let deck = shuffle(deckFor(s));
-  const up = { "meta/phase": "playing", "meta/winner": null, settings: s, flash: null };
+  const up = { "meta/phase": "playing", "meta/winner": null, "meta/endedEarly": null, "meta/catalog": SONGS.length, settings: s, flash: null };
   for (let i = 0; i < 4; i++) {
     if (i < n) {
       const c = deck.pop();
@@ -228,6 +231,7 @@ function resolveTurn(timeout = false) {
     [`teams/${turn.team}/tokens`]: tokens,
     "turn/stage": "reveal",
     "turn/left": null,
+    "turn/wait": null,
     "turn/result": { placed, slot: slot ?? null, countryOk, titleOk, artistOk, delta: tokens - before, notes, timeout },
   };
   if (placed) { up[`teams/${turn.team}/timeline`] = newTl; up[`teams/${turn.team}/lastCard`] = turn.card; }
@@ -272,11 +276,11 @@ function finish(extra = {}) {
       .sort((a, b) => timeline(b).length - timeline(a).length || (state.teams[b].tokens || 0) - (state.teams[a].tokens || 0));
     winner = ranking[0];
   }
-  db.update(base, { ...extra, "meta/phase": "finished", "meta/winner": winner, "turn/stage": "done", "turn/left": null });
+  db.update(base, { ...extra, "meta/phase": "finished", "meta/winner": winner, "turn/stage": "done", "turn/left": null, "turn/wait": null });
 }
 
 function restart() {
-  const up = { "meta/phase": "lobby", "meta/winner": null, game: null, turn: null, flash: null };
+  const up = { "meta/phase": "lobby", "meta/winner": null, "meta/endedEarly": null, game: null, turn: null, flash: null };
   for (let i = 0; i < 4; i++) { up[`teams/${i}/timeline`] = null; up[`teams/${i}/tokens`] = 0; up[`teams/${i}/lastCard`] = null; }
   db.update(base, up);
 }
@@ -291,9 +295,26 @@ function tick() {
   if (clock.key !== key) {
     const dur = t.stage === "spin" ? SPIN_MS / 1000 : t.stage === "listen" ? s.listenSeconds : t.stage === "answer" ? s.answerSeconds : 0;
     const left = t.left != null && t.stage !== "spin" ? t.left : dur; // si la TV se recarga, continúa
-    clock = { key, end: Date.now() + left * 1000, lastLeft: null };
+    clock = { key, end: Date.now() + left * 1000, lastLeft: null, waitSince: 0 };
   }
   if (!["spin", "listen", "answer"].includes(t.stage)) return;
+  // Primera fase con música: esperamos a que suene la canción (no los anuncios ni la carga).
+  const firstMusicStage = s.listenSeconds > 0 ? "listen" : "answer";
+  if (t.stage === firstMusicStage) {
+    const full = t.stage === "listen" ? s.listenSeconds : s.answerSeconds;
+    const resumed = t.left != null && t.left < full && !t.wait; // la TV se recargó con el reloj ya en marcha
+    if (!resumed && !musicStartedFor(t.card)) {
+      if (!clock.waitSince) clock.waitSince = Date.now();
+      if (Date.now() - clock.waitSince < MAX_WAIT_MS) {
+        clock.end = Date.now() + full * 1000;
+        if (!t.wait || t.left !== full) db.update(base, { "turn/wait": true, "turn/left": full });
+        return;
+      }
+      toast("La canción tarda en cargar: empieza la cuenta atrás igualmente");
+      markStarted(t.card);
+    }
+    if (t.wait) db.update(base, { "turn/wait": null });
+  }
   const left = Math.max(0, Math.ceil((clock.end - Date.now()) / 1000));
   if (t.stage !== "spin" && left !== clock.lastLeft) {
     clock.lastLeft = left;
@@ -312,10 +333,23 @@ function tick() {
   }
 }
 
-// ================= Música (YouTube, solo audio) =================
-let player = null, playerReady = false, ytQueue = null, nowPlaying = null, muted = false;
+// ================= Música =================
+// 1) Previsualización de iTunes (30 s, sin anuncios, en bucle).
+// 2) Si no hay o falla: YouTube con el vídeo tapado (puede tener anuncios: la cuenta atrás espera).
+const MAX_WAIT_MS = 45000; // como mucho esperamos esto a que empiece a sonar
+const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=";
+const audio = new Audio();
+audio.preload = "auto";
+audio.loop = true;
+let player = null, playerReady = false, ytQueue = null, nowPlaying = null, muted = false, startedCard = null;
+
+function musicStartedFor(card) { return startedCard === card; }
+function markStarted(card) { startedCard = card; }
 
 function unlockAudio() {
+  // Este clic del usuario desbloquea el sonido para el resto de la partida.
+  audio.src = SILENT;
+  audio.play().catch(() => {});
   if (window.YT && window.YT.Player) { createPlayer(); return; }
   window.onYouTubeIframeAPIReady = createPlayer;
   const s = document.createElement("script");
@@ -329,37 +363,92 @@ function createPlayer() {
     width: 240, height: 135,
     playerVars: { controls: 0, disablekb: 1, modestbranding: 1, rel: 0, playsinline: 1, fs: 0, iv_load_policy: 3 },
     events: {
-      onReady: () => { playerReady = true; if (ytQueue) { const q = ytQueue; ytQueue = null; playSong(q.card, q.idx); } },
+      onReady: () => { playerReady = true; if (ytQueue != null) { const i = ytQueue; ytQueue = null; playYT(i); } },
       onError: onYTError,
     },
   });
 }
 
-function playSong(cardId, idx = 0) {
-  const song = SONGS[cardId];
-  if (!playerReady) { ytQueue = { card: cardId, idx }; return; }
-  const id = song.yt[idx];
-  nowPlaying = { card: cardId, idx };
-  document.getElementById("ytBox").hidden = false;
+function playSong(card) {
+  stopSong();
+  const song = SONGS[card];
+  nowPlaying = { card, src: song.pv ? "pv" : "yt", idx: 0, fresh: false, ytFrom: null };
   placeMusicBox();
-  player.loadVideoById({ videoId: id, startSeconds: settings().startOffset });
+  if (song.pv) playPreview(song.pv); else playYT(0);
+}
+
+function playPreview(url) {
+  audio.src = url;
+  audio.muted = muted;
+  audio.play().catch((e) => {
+    if (e.name === "NotAllowedError") toast("El navegador ha bloqueado el sonido: pulsa 🔊 abajo a la derecha");
+    else onPreviewError();
+  });
+}
+
+audio.addEventListener("playing", () => {
+  if (nowPlaying?.src === "pv" && audio.src !== SILENT) markStarted(nowPlaying.card);
+});
+audio.addEventListener("error", () => { if (nowPlaying?.src === "pv" && audio.src !== SILENT) onPreviewError(); });
+
+async function onPreviewError() {
+  const np = nowPlaying;
+  if (!np || np.src !== "pv") return;
+  const song = SONGS[np.card];
+  if (!np.fresh && song.it) {
+    // la URL guardada pudo cambiar: pedimos la actual a iTunes
+    np.fresh = true;
+    try {
+      const r = await fetch(`https://itunes.apple.com/lookup?id=${song.it}&country=${song.st || "es"}`);
+      const url = (await r.json()).results?.[0]?.previewUrl;
+      if (url && nowPlaying === np) { playPreview(url); return; }
+    } catch (e) { /* seguimos con YouTube */ }
+  }
+  if (nowPlaying !== np) return;
+  np.src = "yt";
+  playYT(0);
+}
+
+function playYT(idx) {
+  if (!nowPlaying) return;
+  nowPlaying.src = "yt";
+  nowPlaying.idx = idx;
+  nowPlaying.ytFrom = null;
+  if (!playerReady) { ytQueue = idx; return; }
+  player.loadVideoById({ videoId: SONGS[nowPlaying.card].yt[idx], startSeconds: settings().startOffset });
   if (muted) player.mute(); else player.unMute();
   player.setVolume(100);
 }
 
+// YouTube: damos la canción por empezada cuando el vídeo avanza de verdad
+// (durante un anuncio el tiempo del vídeo no se mueve).
+setInterval(() => {
+  const np = nowPlaying;
+  if (!np || np.src !== "yt" || !playerReady || startedCard === np.card) return;
+  if (player.getPlayerState?.() !== 1) return;
+  const vid = player.getVideoData?.()?.video_id;
+  if (vid !== SONGS[np.card].yt[np.idx]) return;
+  const time = player.getCurrentTime?.() || 0;
+  if (np.ytFrom == null) np.ytFrom = time;
+  else if (time - np.ytFrom >= 1) markStarted(np.card);
+}, 500);
+
 function stopSong() {
   nowPlaying = null;
+  ytQueue = null;
+  audio.pause();
   if (playerReady) player.stopVideo();
-  document.getElementById("ytBox").hidden = true;
+  placeMusicBox();
 }
 
 function onYTError() {
-  if (!nowPlaying) return;
-  const song = SONGS[nowPlaying.card];
-  if (nowPlaying.idx + 1 < song.yt.length) { playSong(nowPlaying.card, nowPlaying.idx + 1); return; }
-  // ningún vídeo funciona: carta nueva gratis
+  const np = nowPlaying;
+  if (!np || np.src !== "yt") return;
+  const song = SONGS[np.card];
+  if (np.idx + 1 < song.yt.length) { playYT(np.idx + 1); return; }
+  // no hay forma de que suene: carta nueva gratis
   const t = state.turn;
-  if (t && t.card === nowPlaying.card && ["listen", "answer"].includes(t.stage)) {
+  if (t && t.card === np.card && ["listen", "answer"].includes(t.stage)) {
     toast("Esa canción no se puede reproducir. ¡Carta nueva gratis!");
     newCard(t.team);
   }
@@ -376,13 +465,18 @@ function syncMusic() {
 }
 
 // para depurar desde la consola
-window.ebDebug = () => ({ ready: playerReady, state: player?.getPlayerState?.(), video: player?.getVideoData?.(), time: player?.getCurrentTime?.(), muted: player?.isMuted?.() });
+window.ebDebug = () => ({
+  now: nowPlaying, started: startedCard,
+  audio: { src: audio.src.slice(0, 80), paused: audio.paused, time: audio.currentTime, muted: audio.muted },
+  yt: { ready: playerReady, state: player?.getPlayerState?.(), video: player?.getVideoData?.()?.title, time: player?.getCurrentTime?.() },
+});
 
 // La caja de música (con el vídeo tapado) se coloca sobre el hueco reservado en la cabecera.
 function placeMusicBox() {
   const box = document.getElementById("ytBox");
   const slot = document.getElementById("musicSlot");
   if (!slot || !nowPlaying) { box.style.visibility = "hidden"; return; }
+  box.hidden = false;
   const r = slot.getBoundingClientRect();
   Object.assign(box.style, { visibility: "visible", left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px" });
 }
@@ -390,8 +484,14 @@ window.addEventListener("resize", () => placeMusicBox());
 
 window.toggleMute = () => {
   muted = !muted;
+  audio.muted = muted;
+  if (nowPlaying?.src === "pv" && audio.paused && !muted) audio.play().catch(() => {});
   if (playerReady) muted ? player.mute() : player.unMute();
   render();
+};
+
+window.endGame = () => {
+  if (state?.meta?.phase === "playing" && confirm("¿Terminar la partida ahora? Gana el equipo con más cartas.")) finish({ "meta/endedEarly": true });
 };
 
 // ================= Pintar =================
@@ -460,6 +560,10 @@ function muteButton() {
   return `<button class="mute" onclick="toggleMute()" title="Sonido">${muted ? "🔇" : "🔊"}</button>`;
 }
 
+function endButton() {
+  return `<button class="end-btn" onclick="endGame()" title="Terminar partida">⏹ Terminar</button>`;
+}
+
 function cardHTML(id, extra = "") {
   const s = SONGS[id];
   return `<div class="card ${extra}" title="${escapeHTML(s.artist)} – ${escapeHTML(s.title)}">
@@ -477,7 +581,7 @@ function renderGame() {
   const active = t?.team;
   const stageText = !t ? "" : {
     spin: "Sacando carta…",
-    listen: "¡Escuchad!",
+    listen: t.wait ? "Cargando la canción…" : "¡Escuchad!",
     answer: "¡A colocar la carta!",
     reveal: "Resultado",
     done: "Fin de la partida",
@@ -491,7 +595,7 @@ function renderGame() {
         ${t && state.meta.phase === "playing" ? `<span class="who">Turno de <b>${escapeHTML(state.teams[active].name)}</b></span><span class="stage">${stageText}</span>` : ""}
       </div>
       <div class="music-slot" id="musicSlot"></div>
-      ${left != null && ["listen", "answer"].includes(t?.stage) ? timerHTML(left, total, t.stage) : `<div class="timer-ph"></div>`}
+      ${t?.wait && ["listen", "answer"].includes(t.stage) ? waitHTML() : left != null && ["listen", "answer"].includes(t?.stage) ? timerHTML(left, total, t.stage) : `<div class="timer-ph"></div>`}
       <div class="head-right">
         <div class="deck-count">🂠 ${arr(state.game?.deck).length}</div>
         <div class="mini-qr">${qrSVG(joinURL())}<span>${code}</span></div>
@@ -500,7 +604,11 @@ function renderGame() {
     <main class="teams n${n}" style="--n:${n};--cols:${Math.max(8, s.cardsToWin + 1)}">
       ${teamsOf().slice(0, n).map((team, i) => teamRow(team, i, i === active)).join("")}
     </main>
-    ${muteButton()}`;
+    ${endButton()}${muteButton()}`;
+}
+
+function waitHTML() {
+  return `<div class="timer wait"><span>⏳</span><small>cargando</small></div>`;
 }
 
 function timerHTML(left, total, stage) {
@@ -622,6 +730,7 @@ function showFinished() {
       <div class="confetti">${Array.from({ length: 60 }, () => `<i style="left:${Math.random() * 100}%;animation-delay:${Math.random() * 3}s;background:${TEAM_COLORS[Math.floor(Math.random() * 4)]}"></i>`).join("")}</div>
       <div class="douze">12 points go to…</div>
       <h1>${escapeHTML(team.name)}</h1>
+      ${state.meta.endedEarly ? `<p class="hint">Partida terminada antes de tiempo</p>` : ""}
       <ol>${ranking.map((i) => `<li style="--c:${state.teams[i].color}"><b>${escapeHTML(state.teams[i].name)}</b> · ${timeline(i).length} cartas · ${state.teams[i].tokens || 0} tokens</li>`).join("")}</ol>
       <p class="hint">El anfitrión puede empezar otra partida desde su móvil</p>
     </div>`;

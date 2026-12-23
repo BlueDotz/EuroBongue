@@ -69,6 +69,17 @@ function renderCodeEntry(err = "") {
 // ---------- render principal ----------
 function render() {
   if (!state) { renderCodeEntry("La sala se ha cerrado"); return; }
+  if (state.meta.catalog && state.meta.catalog !== SONGS.length) {
+    // la tele y este móvil tienen versiones distintas del juego
+    const tvOld = SONGS.length > state.meta.catalog;
+    layout("outdated" + tvOld, tvOld
+      ? `<div class="screen center"><h2>La pantalla tiene una versión antigua</h2>
+         <p class="hint">Recargad la página de la tele (y cread la partida otra vez) para tener las mismas canciones.</p></div>`
+      : `<div class="screen center"><h2>Hay una versión nueva del juego</h2>
+         <p class="hint">Recarga para tener las mismas canciones que la pantalla.</p>
+         <button class="btn huge" onclick="location.reload()">Recargar</button></div>`);
+    return;
+  }
   if (!pid || !me()) { renderJoin(); return; }
   const phase = state.meta.phase;
   if (phase === "lobby") renderLobby();
@@ -216,9 +227,13 @@ function renderGame() {
       <div id="gmain"></div>
       <div id="gguess"></div>
       <div id="gactions"></div>
+      <div id="gend"></div>
     </div>`);
   const tm = team(mine);
   const tokens = tm.tokens || 0;
+  section("gend", isHost() ? `<button class="btn ghost end-game" id="endGame">Terminar partida</button>` : "");
+  const eg = document.getElementById("endGame");
+  if (eg) eg.onclick = () => { if (confirm("¿Terminar la partida ahora? Gana el equipo con más cartas.")) act("end"); };
   section("ghead", `
     <div class="game-head" style="--c:${tm.color}">
       <div><b>${escapeHTML(tm.name)}</b>${isCaptainOf(mine) ? " ⭐" : ""}<small>${escapeHTML(me().name)}${isHost() ? " · anfitrión" : ""}</small></div>
@@ -227,11 +242,11 @@ function renderGame() {
 
   if (!t) { section("gstatus", ""); section("gmain", "<p class='hint'>Preparando…</p>"); section("gguess", ""); section("gactions", ""); return; }
   const activeTeam = team(t.team);
-  const stageLabel = { spin: "Sacando carta…", listen: "Escuchad la canción", answer: "¡Colocad la carta!", reveal: "Resultado" }[t.stage] || "";
+  const stageLabel = t.wait && ["listen", "answer"].includes(t.stage) ? "Cargando la canción…" : { spin: "Sacando carta…", listen: "Escuchad la canción", answer: "¡Colocad la carta!", reveal: "Resultado" }[t.stage] || "";
   section("gstatus", `
     <div class="status" style="--c:${activeTeam.color}">
       <div>${active ? "<b>¡Os toca!</b>" : `Turno de <b>${escapeHTML(activeTeam.name)}</b>`}<small>${stageLabel}</small></div>
-      ${t.left != null && ["listen", "answer"].includes(t.stage) ? `<div class="pill ${t.stage === "answer" && t.left <= 10 ? "urgent" : ""}">${t.left}s</div>` : ""}
+      ${t.wait && ["listen", "answer"].includes(t.stage) ? `<div class="pill">⏳</div>` : t.left != null && ["listen", "answer"].includes(t.stage) ? `<div class="pill ${t.stage === "answer" && t.left <= 10 ? "urgent" : ""}">${t.left}s</div>` : ""}
     </div>`);
 
   if (t.stage === "reveal") { renderRevealPhone(t); return; }
@@ -393,6 +408,7 @@ function renderFinished() {
   section("fin", `
     <div class="douze">12 points go to…</div>
     <h1 style="color:${team(w).color}">${escapeHTML(team(w).name)}</h1>
+    ${state.meta.endedEarly ? `<p class="hint">Partida terminada por el anfitrión</p>` : ""}
     <p>${myTeam() === w ? "🎉 ¡Habéis ganado!" : "¡Buena partida!"}</p>
     ${isHost() ? `<button class="btn huge" id="again">Jugar otra vez</button>` : `<p class="hint">El anfitrión puede empezar otra partida.</p>`}`);
   const a = document.getElementById("again");

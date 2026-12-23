@@ -254,3 +254,11 @@ select option { color: #000; }
   body.tv { overflow: auto; height: auto; }
   .qr { width: 70vw; }
 }
+
+/* terminar partida y espera de la canción */
+.end-btn { position: fixed; right: 72px; bottom: 18px; z-index: 40; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 10px 16px; font-size: 15px; color: var(--muted); opacity: .55; }
+.end-btn:hover { opacity: 1; color: #fff; }
+.timer.wait { border-radius: 50%; border: 3px dashed rgba(255,255,255,.25); animation: spinwait 3s linear infinite; }
+.timer.wait span, .timer.wait small { animation: spinwait 3s linear infinite reverse; }
+@keyframes spinwait { to { transform: rotate(360deg); } }
+.end-game { margin-top: 28px; font-size: 15px; color: var(--muted); }

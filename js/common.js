@@ -9,19 +9,19 @@ export const COUNTRIES = {
   LU: "Luxemburgo", LV: "Letonia", MC: "Mónaco", MD: "Moldavia", MK: "Macedonia del Norte", MT: "Malta",
   NL: "Países Bajos", NO: "Noruega", PL: "Polonia", PT: "Portugal", RO: "Rumanía", RS: "Serbia", RU: "Rusia",
   SE: "Suecia", TR: "Turquía", UA: "Ucrania", YU: "Yugoslavia",
+  AD: "Andorra", BY: "Bielorrusia", ME: "Montenegro", SM: "San Marino", SI: "Eslovenia",
 };
 
 // Lista completa de países que han participado (para el desplegable, así no da pistas).
 export const ALL_COUNTRIES = Object.entries({
-  ...COUNTRIES, AD: "Andorra", BY: "Bielorrusia", ME: "Montenegro", MA: "Marruecos", SM: "San Marino",
-  SK: "Eslovaquia", SI: "Eslovenia", CS: "Serbia y Montenegro",
+  ...COUNTRIES, MA: "Marruecos", SK: "Eslovaquia", CS: "Serbia y Montenegro",
 }).sort((a, b) => a[1].localeCompare(b[1], "es"));
 
 export const TEAM_COLORS = ["#ff2d95", "#19d3ff", "#ffc83d", "#3dff9a"];
 export const TEAM_NAMES = ["Equipo Rosa", "Equipo Azul", "Equipo Oro", "Equipo Verde"];
 
 export const DEFAULT_SETTINGS = {
-  mode: "all",          // all | winners | since2000 | decade
+  mode: "all",          // all | winners | top10 | since2000 | decade
   decade: 2010,
   easy: false,          // modo fácil: antes o después
   cardsToWin: 12,
@@ -36,6 +36,7 @@ export const DEFAULT_SETTINGS = {
 export const MODES = {
   all: "Todas las canciones",
   winners: "Solo ganadoras",
+  top10: "Solo top 10",
   since2000: "Desde el año 2000",
   decade: "Por décadas",
 };
@@ -53,6 +54,7 @@ export function flagHTML(cc, cls = "flag") {
 export function placeText(song) {
   if (song.place === 0) return "Último puesto · Nul points";
   if (song.place === 1) return "🏆 Ganadora";
+  if (song.place === -1) return "Eliminada en semifinal";
   return `${song.place}º puesto`;
 }
 
@@ -61,6 +63,7 @@ export function deckFor(settings) {
     if (!s.yt || !s.yt.length) return false;
     switch (settings.mode) {
       case "winners": return s.place === 1;
+      case "top10": return s.place >= 1 && s.place <= 10;
       case "since2000": return s.year >= 2000;
       case "decade": return s.year >= settings.decade && s.year < settings.decade + 10;
       default: return true;
