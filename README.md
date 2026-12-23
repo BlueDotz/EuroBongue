@@ -4,7 +4,8 @@ Juego de líneas temporales para jugar en grupo con canciones de Eurovisión. Un
 
 ## Cómo se juega
 
-- **Pantalla de juego (`tv.html`)**: crea la sala y muestra un QR. Ahí se ven los equipos, sus cartas y sus tokens. Por ahí suena la música: la previsualización de 30 s de iTunes (sin anuncios) y, si una canción no está, YouTube con el vídeo tapado. La cuenta atrás no empieza hasta que la canción suena, así que los anuncios no gastan tiempo. El anfitrión (o la pantalla) puede terminar la partida en cualquier momento: gana el equipo con más cartas.
+- **Pantalla de juego (`tv.html`)**: crea la sala y muestra un QR. Ahí se ven los equipos, sus cartas y sus tokens. Por ahí suena la música: la previsualización de 30 s de iTunes (sin anuncios) y, si una canción no está, YouTube con el vídeo tapado. La cuenta atrás no empieza hasta que la canción suena, así que los anuncios no gastan tiempo. El anfitrión (o la pantalla) puede terminar la partida en cualquier momento: gana el equipo con más cartas. Si sale un anuncio o una canción no suena, el anfitrión (desde su móvil) o la pantalla pueden **saltar la canción** sin gastar tokens.
+- **Salas**: la pantalla tiene un botón **Cerrar sala**, y crear una partida nueva cierra la anterior. Los móviles avisan de que la sala se ha cerrado, de que la pantalla no está conectada (vuelven solos cuando la pantalla regresa) o de que no hay internet. Cada jugador puede **salir de la sala**, y al abrir el juego se ofrece volver a la última sala.
 - **Móviles (`play.html`)**: cada jugador escanea el QR, escribe su nombre y elige equipo (de 2 a 4 equipos). El primero en entrar es el **anfitrión**: configura la partida y la empieza.
 - Cada equipo empieza con una carta descubierta y con 2 tokens.
 - En cada turno sale una carta con animación y suena la canción. Hay unos segundos de escucha y después **60 segundos** de cuenta atrás.
