@@ -71,3 +71,7 @@ La configuración web de Firebase no es secreta: puede estar en el código públ
 | `database.rules.json` | Reglas de seguridad de Firebase |
 
 EuroBongue es un proyecto de aficionados, no oficial, sin relación con la UER ni con el Festival de Eurovisión.
+
+## Versiones
+
+Cada vez que publiques cambios, sube el número en `js/common.js` (`VERSION`) y en `version.json`. La pantalla de la tele se actualiza sola si no hay una partida en marcha, y los móviles avisan si su versión no coincide con la de la tele. La versión se ve en la portada de la pantalla de juego.

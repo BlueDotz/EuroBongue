@@ -262,3 +262,4 @@ select option { color: #000; }
 .timer.wait span, .timer.wait small { animation: spinwait 3s linear infinite reverse; }
 @keyframes spinwait { to { transform: rotate(360deg); } }
 .end-game { margin-top: 28px; font-size: 15px; color: var(--muted); }
+.version { margin-top: 18px; font-size: 13px; color: var(--muted); opacity: .6; }

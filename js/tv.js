@@ -5,6 +5,7 @@ import {
   SONGS, COUNTRIES, TEAM_COLORS, TEAM_NAMES, DEFAULT_SETTINGS, MODES, arr, flagHTML, placeText,
   deckFor, shuffle, insertSorted, slotIsCorrect, matchTitle, matchArtist, roomFromURL, escapeHTML,
   keepAwake, localBanner,
+  VERSION, publishedVersion, updateAndReload, selfUpdate,
 } from "./common.js";
 
 const SPIN_MS = 3800;
@@ -17,7 +18,15 @@ const processed = new Set();
 
 // ================= Inicio =================
 const urlRoom = roomFromURL();
-renderStart(urlRoom);
+selfUpdate().then((updating) => { if (!updating) renderStart(urlRoom); });
+
+// Cada minuto: ¿se ha publicado una versión nueva? Sin partida en marcha, la tele se actualiza sola.
+setInterval(async () => {
+  const v = await publishedVersion();
+  if (!v || v <= VERSION) return;
+  if (!state || state.meta.phase !== "playing") selfUpdate(); // como mucho una vez por versión
+  else toast("Hay una versión nueva del juego: al terminar esta partida, la pantalla se actualizará");
+}, 60000);
 
 function renderStart(room) {
   $app.innerHTML = `
@@ -27,6 +36,7 @@ function renderStart(room) {
       <button class="btn huge" id="go">${room ? `Volver a la partida ${room}` : "Crear partida"}</button>
       ${room ? `<button class="btn ghost" id="new">Crear una partida nueva</button>` : ""}
       <p class="hint">Esta pantalla es la "mesa": muestra las cartas y hace sonar la música.<br>Ponla en la tele o en un ordenador con altavoces.</p>
+      <p class="version">versión ${VERSION} · ${SONGS.length} canciones</p>
     </div>`;
   document.getElementById("go").onclick = () => boot(room);
   const n = document.getElementById("new");
@@ -56,7 +66,7 @@ async function createRoom() {
     if (!(await db.get(`rooms/${c}/meta`))) break;
   }
   await db.set(`rooms/${c}`, {
-    meta: { created: Date.now(), phase: "lobby", numTeams: 2, catalog: SONGS.length },
+    meta: { created: Date.now(), phase: "lobby", numTeams: 2, catalog: SONGS.length, version: VERSION },
     settings: DEFAULT_SETTINGS,
     teams: TEAM_NAMES.map((name, i) => ({ name, color: TEAM_COLORS[i], tokens: 0 })),
   });
@@ -153,7 +163,7 @@ function startGame() {
   const s = settings();
   const n = state.meta.numTeams || 2;
   let deck = shuffle(deckFor(s));
-  const up = { "meta/phase": "playing", "meta/winner": null, "meta/endedEarly": null, "meta/catalog": SONGS.length, settings: s, flash: null };
+  const up = { "meta/phase": "playing", "meta/winner": null, "meta/endedEarly": null, "meta/catalog": SONGS.length, "meta/version": VERSION, settings: s, flash: null };
   for (let i = 0; i < 4; i++) {
     if (i < n) {
       const c = deck.pop();
@@ -164,11 +174,14 @@ function startGame() {
       up[`teams/${i}/timeline`] = null;
     }
   }
-  const order = Array.from({ length: n }, (_, i) => i);
-  const first = Math.floor(Math.random() * n);
+  // solo juegan los equipos que tienen alguien (si no, nadie podría responder en su turno)
+  const withPlayers = new Set(playersOf().map((p) => p.team));
+  let order = Array.from({ length: n }, (_, i) => i).filter((i) => withPlayers.has(i));
+  if (!order.length) order = Array.from({ length: n }, (_, i) => i);
+  const first = Math.floor(Math.random() * order.length); // posición en `order`
   up.game = { deck, order, turnIdx: first, turnNo: 0 };
   up.turn = null;
-  db.update(base, up).then(() => newCard(first, {}, deck, 0));
+  db.update(base, up).then(() => newCard(order[first], {}, deck, 0));
 }
 
 // Saca una carta nueva para `team` (turno nuevo, salto o canción no disponible).

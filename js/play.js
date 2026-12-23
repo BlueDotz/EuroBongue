@@ -3,6 +3,7 @@ import { getDB } from "./db.js";
 import {
   SONGS, COUNTRIES, ALL_COUNTRIES, DEFAULT_SETTINGS, MODES, arr, flagHTML, placeText, deckFor,
   roomFromURL, escapeHTML, keepAwake, localBanner,
+  VERSION, updateAndReload, selfUpdate,
 } from "./common.js";
 
 const $app = document.getElementById("app");
@@ -34,6 +35,7 @@ function act(type, extra = {}) {
 // ---------- arranque ----------
 init();
 async function init() {
+  if (await selfUpdate()) return;
   db = await getDB();
   localBanner(db);
   if (!code) { renderCodeEntry(); return; }
@@ -69,15 +71,19 @@ function renderCodeEntry(err = "") {
 // ---------- render principal ----------
 function render() {
   if (!state) { renderCodeEntry("La sala se ha cerrado"); return; }
-  if (state.meta.catalog && state.meta.catalog !== SONGS.length) {
+  const tvVersion = state.meta.version || 0;
+  if (tvVersion !== VERSION) {
     // la tele y este móvil tienen versiones distintas del juego
-    const tvOld = SONGS.length > state.meta.catalog;
+    const tvOld = tvVersion < VERSION;
     layout("outdated" + tvOld, tvOld
       ? `<div class="screen center"><h2>La pantalla tiene una versión antigua</h2>
-         <p class="hint">Recargad la página de la tele (y cread la partida otra vez) para tener las mismas canciones.</p></div>`
+         <p class="hint">Recargad la página de la tele. Si sigue igual, cerradla y abridla otra vez.</p>
+         <p class="hint">Versión de la tele: ${tvVersion || "antigua"} · este móvil: ${VERSION}</p></div>`
       : `<div class="screen center"><h2>Hay una versión nueva del juego</h2>
-         <p class="hint">Recarga para tener las mismas canciones que la pantalla.</p>
-         <button class="btn huge" onclick="location.reload()">Recargar</button></div>`);
+         <p class="hint">Actualiza para tener las mismas canciones que la pantalla.</p>
+         <button class="btn huge" id="upd">Actualizar</button></div>`);
+    const u = document.getElementById("upd");
+    if (u) u.onclick = () => updateAndReload();
     return;
   }
   if (!pid || !me()) { renderJoin(); return; }

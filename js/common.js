@@ -170,6 +170,34 @@ export async function keepAwake() {
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && wakeLock) keepAwake(); });
 
+// Versión del juego: súbela (y la de version.json) en cada publicación.
+export const VERSION = 3;
+const APP_FILES = ["index.html", "tv.html", "play.html", "css/style.css", "js/tv.js", "js/play.js", "js/common.js",
+  "js/songs.js", "js/db.js", "js/firebase-config.js", "manifest.webmanifest"];
+
+// Pregunta al servidor qué versión hay publicada (sin caché).
+export async function publishedVersion() {
+  try { return (await (await fetch("version.json", { cache: "no-store" })).json()).version; }
+  catch (e) { return null; }
+}
+
+// Fuerza al navegador a bajar de nuevo todos los archivos y recarga la página.
+export async function updateAndReload() {
+  await Promise.all(APP_FILES.map((f) => fetch(f, { cache: "reload" }).catch(() => {})));
+  location.reload();
+}
+
+// Al abrir la página: si lo publicado es más nuevo que lo que tiene el navegador, se actualiza sola.
+export async function selfUpdate() {
+  const v = await publishedVersion();
+  if (v && v > VERSION && sessionStorage.getItem("eb-updated") !== String(v)) {
+    sessionStorage.setItem("eb-updated", String(v)); // evita bucles si algo sigue en caché
+    await updateAndReload();
+    return true;
+  }
+  return false;
+}
+
 export function localBanner(db) {
   if (db.mode !== "local") return;
   const b = document.createElement("div");
