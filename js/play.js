@@ -4,6 +4,7 @@ import {
   SONGS, COUNTRIES, ALL_COUNTRIES, DEFAULT_SETTINGS, MODES, arr, flagHTML, placeText, deckFor,
   roomFromURL, escapeHTML, keepAwake, localBanner,
   VERSION, updateAndReload, selfUpdate,
+  HINTS, handicap, cardsToWinFor, hintText, handicapBadges,
 } from "./common.js";
 
 const $app = document.getElementById("app");
@@ -34,43 +35,125 @@ function act(type, extra = {}) {
 
 // ---------- arranque ----------
 init();
+const LAST_ROOM = "eurobongue-lastroom";
+
 async function init() {
   if (await selfUpdate()) return;
   db = await getDB();
   localBanner(db);
+  watchConnection();
   if (!code) { renderCodeEntry(); return; }
   base = `rooms/${code}`;
-  const exists = await db.get(`${base}/meta`);
-  if (!exists) { renderCodeEntry(`No existe la sala ${code}`); return; }
+  let exists;
+  try { exists = await withTimeout(db.get(`${base}/meta`), 10000); }
+  catch { renderCodeEntry("No se puede conectar. Revisa la conexión a internet y vuelve a intentarlo.", code); return; }
+  if (!exists) {
+    if (localStorage.getItem(LAST_ROOM) === code) localStorage.removeItem(LAST_ROOM);
+    renderCodeEntry(`No hay ninguna sala abierta con el código ${code}. Mira el código en la pantalla de juego.`);
+    return;
+  }
   pid = localStorage.getItem(pidKey());
   db.on(base, (v) => { state = v; render(); });
+  setInterval(() => state && render(), 3000); // revisa si la pantalla sigue viva
   document.addEventListener("click", keepAwake, { once: true });
+}
+
+function withTimeout(p, ms) {
+  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
 }
 
 function pidKey() { return `eurobongue-pid-${code}${params.get("p") || ""}`; }
 
-function renderCodeEntry(err = "") {
+// URL de play.html para otra sala (o ninguna), manteniendo el modo local de pruebas
+function playURL(room) {
+  const u = new URL("play.html", location.href);
+  if (room) u.searchParams.set("room", room);
+  if (params.has("local")) u.searchParams.set("local", "");
+  if (params.get("p")) u.searchParams.set("p", params.get("p"));
+  return u.toString().replace("local=&", "local&").replace(/local=$/, "local");
+}
+
+function renderCodeEntry(err = "", prefill = "") {
   $app.dataset.layout = "code";
+  // sin sala válida, la dirección deja de llevar el código viejo
+  if (code && !prefill) history.replaceState(null, "", playURL(null));
+  const last = localStorage.getItem(LAST_ROOM);
   $app.innerHTML = `
     <div class="screen center">
       <div class="logo big">Euro<span>Bongue</span></div>
-      <p>Escanea el QR de la pantalla o escribe el código de la sala.</p>
       ${err ? `<p class="error">${escapeHTML(err)}</p>` : ""}
+      <p>Escanea con la cámara el QR de la pantalla de juego, o escribe aquí el código de 4 letras que aparece junto al QR.</p>
       <form id="f" class="stack">
-        <input id="c" maxlength="4" placeholder="CÓDIGO" autocapitalize="characters" autocomplete="off" class="code-input">
-        <button class="btn">Entrar</button>
+        <input id="c" maxlength="4" placeholder="CÓDIGO" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" class="code-input" value="${escapeHTML(prefill)}">
+        <button class="btn huge" id="go" disabled>Entrar</button>
       </form>
+      ${last && last !== code ? `<button class="btn ghost" id="last">Volver a la sala ${escapeHTML(last)}</button>` : ""}
+      <p class="hint">¿No tienes código? Abre la pantalla de juego en la tele o el ordenador: allí se crea la sala.</p>
+      <a class="btn ghost small" href="index.html" style="text-decoration:none">Inicio</a>
     </div>`;
+  const inp = document.getElementById("c"), go = document.getElementById("go");
+  const clean = () => inp.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4);
+  const upd = () => { inp.value = clean(); go.disabled = inp.value.length !== 4; };
+  inp.oninput = upd; upd();
   document.getElementById("f").onsubmit = (e) => {
     e.preventDefault();
-    const c = document.getElementById("c").value.toUpperCase().replace(/[^A-Z]/g, "");
-    if (c.length === 4) { const u = new URL(location.href); u.searchParams.set("room", c); location.href = u; }
+    if (clean().length === 4) location.href = playURL(clean());
   };
+  const l = document.getElementById("last");
+  if (l) l.onclick = () => (location.href = playURL(last));
+}
+
+// ---------- salir de la sala ----------
+async function leaveRoom() {
+  const inGame = state?.meta?.phase === "playing";
+  if (!confirm(inGame ? "¿Salir de la partida? Tu equipo sigue jugando sin ti." : "¿Salir de la sala?")) return;
+  if (pid && state?.players?.[pid]) await db.remove(`${base}/players/${pid}`).catch(() => {});
+  localStorage.removeItem(pidKey());
+  localStorage.removeItem(LAST_ROOM);
+  location.href = playURL(null);
+}
+const leaveBtn = () => `<button class="btn ghost small leave" id="leave">Salir de la sala</button>`;
+function bindLeave() { const b = document.getElementById("leave"); if (b) b.onclick = leaveRoom; }
+
+// ---------- conexión y pantalla de juego ----------
+let online = true, offlineSince = 0;
+function watchConnection() {
+  db.onConnected?.((ok) => {
+    online = ok;
+    offlineSince = ok ? 0 : offlineSince || Date.now();
+    setTimeout(showNetbar, ok ? 0 : 3000);
+  });
+}
+function showNetbar() {
+  let bar = document.getElementById("netbar");
+  const bad = !online && offlineSince && Date.now() - offlineSince >= 2500;
+  if (bad && !bar) {
+    bar = document.createElement("div");
+    bar.id = "netbar"; bar.className = "netbar";
+    bar.textContent = "Sin conexión a internet · reconectando…";
+    document.body.appendChild(bar);
+  }
+  if (!bad && bar) bar.remove();
+}
+
+// La tele escribe meta/alive cada 10 s y meta/tvOff si se cierra.
+let aliveSeen = { v: undefined, at: Date.now() };
+function tvGone() {
+  const m = state.meta;
+  if (m.alive !== aliveSeen.v) aliveSeen = { v: m.alive, at: Date.now() };
+  if (m.tvOff) return true;
+  if (m.alive == null) return false; // pantalla de una versión sin latido
+  return Date.now() - aliveSeen.at > 70000;
 }
 
 // ---------- render principal ----------
 function render() {
-  if (!state) { renderCodeEntry("La sala se ha cerrado"); return; }
+  if (!state || !state.meta) {
+    localStorage.removeItem(LAST_ROOM);
+    localStorage.removeItem(pidKey());
+    renderCodeEntry(`La sala ${code} se ha cerrado. Para seguir jugando, entra en la sala nueva con su código.`);
+    return;
+  }
   const tvVersion = state.meta.version || 0;
   if (tvVersion !== VERSION) {
     // la tele y este móvil tienen versiones distintas del juego
@@ -87,6 +170,19 @@ function render() {
     return;
   }
   if (!pid || !me()) { renderJoin(); return; }
+  localStorage.setItem(LAST_ROOM, code);
+  if (tvGone()) {
+    layout("tvgone", `
+      <div class="screen center">
+        <div class="logo">Euro<span>Bongue</span></div>
+        <h2>La pantalla de juego no está conectada</h2>
+        <p>Puede que se haya cerrado, que esté recargando o que haya perdido internet.</p>
+        <p class="hint">Si se vuelve a abrir la sala <b>${code}</b> (en la tele: "Volver a la partida ${code}"), seguiréis donde lo dejasteis. Esta pantalla se actualiza sola.</p>
+        ${leaveBtn()}
+      </div>`);
+    bindLeave();
+    return;
+  }
   const phase = state.meta.phase;
   if (phase === "lobby") renderLobby();
   else if (phase === "finished") renderFinished();
@@ -107,7 +203,9 @@ function renderJoin() {
       <div id="teamPick" class="team-pick"></div>
       <button class="btn huge" id="join" disabled>Unirme</button>
       <p class="hint">Consejo: en el iPhone, pulsa Compartir → "Añadir a pantalla de inicio" para tenerlo como app.</p>
+      <button class="btn ghost small" id="other">Entrar en otra sala</button>
     </div>`);
+  document.getElementById("other").onclick = () => (location.href = playURL(null));
   const nameEl = document.getElementById("name");
   if (!nameEl.value) nameEl.value = localStorage.getItem("eurobongue-name") || "";
   if (joinTeam != null && joinTeam >= n) joinTeam = null;
@@ -145,7 +243,9 @@ function renderLobby() {
       <div id="lhead"></div>
       <div id="lteam"></div>
       <div id="lhost"></div>
+      ${leaveBtn()}
     </div>`);
+  bindLeave();
   const tm = team(t);
   const members = Object.entries(state.players || {}).filter(([, p]) => p.team === t);
   section("lhead", `
@@ -199,6 +299,20 @@ function renderHostSettings() {
         <label class="field">Tokens por carta<select id="exchangeCost">${[2, 3, 4, 5].map((v) => opt(v, s.exchangeCost, v)).join("")}</select></label>
         <label class="field">Máximo de tokens<select id="maxTokens">${[3, 4, 5, 6].map((v) => opt(v, s.maxTokens, v)).join("")}</select></label>
       </div>
+      <h3>Handicap por equipo</h3>
+      <p class="hint">Para igualar la partida. Déjalo todo a 0 y sin pista si no hace falta.</p>
+      ${arr(state.teams).slice(0, n).map((tm, i) => {
+        const h = handicap(s, i);
+        return `<div class="hc-team" style="--c:${tm.color}">
+          <b>${escapeHTML(tm.name)}</b>
+          <div class="grid2">
+            <label class="field">Cartas menos para ganar<select id="hc-${i}-less" data-hc="${i}" data-k="less">${[0, 1, 2, 3, 4].map((v) => opt(v, h.less, v ? `−${v} (gana con ${Math.max(3, s.cardsToWin - v)})` : "Ninguna")).join("")}</select></label>
+            <label class="field">Tokens extra al empezar<select id="hc-${i}-tokens" data-hc="${i}" data-k="tokens">${[0, 1, 2, 3].map((v) => opt(v, h.tokens, v ? `+${v}` : "Ninguno")).join("")}</select></label>
+            <label class="field">Pista en cada canción<select id="hc-${i}-hint" data-hc="${i}" data-k="hint">${Object.entries(HINTS).map(([k, v]) => opt(k, h.hint, v)).join("")}</select></label>
+            <label class="check"><input type="checkbox" id="hc-${i}-expert" data-hc="${i}" data-k="expert" ${h.expert ? "checked" : ""}> 🎓 Modo experto (también hay que acertar el país)</label>
+          </div>
+        </div>`;
+      }).join("")}
       <p class="muted">${deck} canciones disponibles${deck < need ? ` · <span class="error">pocas para ${s.cardsToWin} cartas por equipo: puede acabarse la baraja</span>` : ""}</p>
       <button class="btn huge" id="start" ${teamsWithPlayers < 1 ? "disabled" : ""}>¡Empezar partida!</button>
     </div>`);
@@ -215,6 +329,11 @@ function renderHostSettings() {
   };
   bind("mode", String); bind("decade"); bind("cardsToWin"); bind("startTokens");
   bind("listenSeconds"); bind("answerSeconds"); bind("exchangeCost"); bind("maxTokens");
+  document.querySelectorAll("[data-hc]").forEach((el) => (el.onchange = () => {
+    const k = el.dataset.k;
+    const v = el.type === "checkbox" ? el.checked : k === "hint" ? el.value : Number(el.value);
+    db.update(base, { [`settings/hc/${el.dataset.hc}/${k}`]: v });
+  }));
   document.getElementById("start").onclick = () => act("start");
 }
 
@@ -236,13 +355,20 @@ function renderGame() {
     </div>`);
   const tm = team(mine);
   const tokens = tm.tokens || 0;
-  section("gend", isHost() ? `<button class="btn ghost end-game" id="endGame">Terminar partida</button>` : "");
+  const canHostSkip = isHost() && t && ["spin", "listen", "answer"].includes(t.stage);
+  section("gend", `
+    ${canHostSkip ? `<button class="btn ghost" id="hostSkip">⏭ Saltar esta canción (si hay anuncio o no suena)</button>` : ""}
+    ${isHost() ? `<button class="btn ghost end-game" id="endGame">Terminar partida</button>` : ""}
+    ${leaveBtn()}`);
+  bindLeave();
+  const hs = document.getElementById("hostSkip");
+  if (hs) hs.onclick = () => { if (confirm("¿Cambiar esta canción por otra? No gasta tokens.")) act("hostSkip"); };
   const eg = document.getElementById("endGame");
   if (eg) eg.onclick = () => { if (confirm("¿Terminar la partida ahora? Gana el equipo con más cartas.")) act("end"); };
   section("ghead", `
     <div class="game-head" style="--c:${tm.color}">
       <div><b>${escapeHTML(tm.name)}</b>${isCaptainOf(mine) ? " ⭐" : ""}<small>${escapeHTML(me().name)}${isHost() ? " · anfitrión" : ""}</small></div>
-      <div class="stats"><span>🂠 ${tl(mine).length}/${s.cardsToWin}</span><span>🪙 ${tokens}</span></div>
+      <div class="stats"><span>🂠 ${tl(mine).length}/${cardsToWinFor(s, mine)}</span><span>🪙 ${tokens}</span></div>
     </div>`);
 
   if (!t) { section("gstatus", ""); section("gmain", "<p class='hint'>Preparando…</p>"); section("gguess", ""); section("gactions", ""); return; }
@@ -301,11 +427,18 @@ function renderSlots(t) {
   }));
 }
 
+function hcInfo(t) {
+  const h = handicap(settings(), t.team);
+  return `${t.hint ? `<div class="hint-box">💡 Pista: <b>${escapeHTML(hintText(SONGS[t.card], t.hint))}</b><small>(cuenta como acertado para el token)</small></div>` : ""}
+    ${h.expert ? `<div class="hint-box expert">🎓 Modo experto: para quedaros la carta tenéis que acertar también el país</div>` : ""}`;
+}
+
 function renderGuess(t) {
   const cap = isCaptainOf(t.team);
   const g = t.guess || {};
   if (!cap) {
     section("gguess", `
+      ${hcInfo(t)}
       <div class="panel guess ro">
         <p class="label">Respuesta del capitán (para ganar un token)</p>
         <div>País: <b>${g.country ? COUNTRIES[g.country] || ALL_COUNTRIES.find((c) => c[0] === g.country)?.[1] : "—"}</b></div>
@@ -320,6 +453,7 @@ function renderGuess(t) {
   if (guessTurn !== t.turnNo || !document.getElementById("gCountry")) {
     guessTurn = t.turnNo;
     const html = `
+      ${hcInfo(t)}
       <div class="panel guess">
         <p class="label">Token extra: país + título, o país + cantante</p>
         <select id="gCountry"><option value="">País…</option>${ALL_COUNTRIES.map(([cc, name]) => `<option value="${cc}">${name}</option>`).join("")}</select>
@@ -396,7 +530,9 @@ function renderFinished() {
     <h1 style="color:${team(w).color}">${escapeHTML(team(w).name)}</h1>
     ${state.meta.endedEarly ? `<p class="hint">Partida terminada por el anfitrión</p>` : ""}
     <p>${myTeam() === w ? "🎉 ¡Habéis ganado!" : "¡Buena partida!"}</p>
-    ${isHost() ? `<button class="btn huge" id="again">Jugar otra vez</button>` : `<p class="hint">El anfitrión puede empezar otra partida.</p>`}`);
+    ${isHost() ? `<button class="btn huge" id="again">Jugar otra vez</button>` : `<p class="hint">El anfitrión puede empezar otra partida.</p>`}
+    ${leaveBtn()}`);
+  bindLeave();
   const a = document.getElementById("again");
   if (a) a.onclick = () => act("restart");
 }

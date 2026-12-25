@@ -31,6 +31,8 @@ async function firebaseDB() {
     push(path, v) { return fdb.push(r(path), v); },
     remove(path) { return fdb.remove(r(path)); },
     onDisconnectSet(path, v) { return fdb.onDisconnect(r(path)).set(v); },
+    // avisa cada vez que se pierde o se recupera la conexión con Firebase
+    onConnected(cb) { return fdb.onValue(r(".info/connected"), (snap) => cb(!!snap.val())); },
   };
 }
 
@@ -86,5 +88,6 @@ function localDB() {
     },
     async remove(path) { write((root) => setAt(root, path, null)); },
     onDisconnectSet() { return Promise.resolve(); },
+    onConnected(cb) { queueMicrotask(() => cb(true)); return () => {}; },
   };
 }

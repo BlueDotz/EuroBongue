@@ -188,14 +188,22 @@ body.phone { padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .code-input { text-align: center; font-size: 36px; letter-spacing: .3em; font-weight: 900; text-transform: uppercase; }
 .field { display: block; margin: 12px 0; color: var(--muted); font-size: 14px; }
-.field input, .field select, .guess input, .guess select, .code-input {
+.field input, .field select, .guess input:not([type=checkbox]), .guess select, .code-input {
   display: block; width: 100%; margin-top: 6px; padding: 13px 14px; border-radius: 12px; border: 1px solid var(--line);
   background: rgba(0,0,0,.25); color: #fff; font-size: 17px; outline: none; -webkit-appearance: none; appearance: none;
 }
 .field input:focus, .guess input:focus { border-color: var(--pink); }
 select option { color: #000; }
 .check { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0; font-size: 15px; }
-.check input { width: 22px; height: 22px; flex: 0 0 auto; accent-color: var(--pink); }
+.check { align-items: center; cursor: pointer; }
+.check input[type=checkbox] {
+  -webkit-appearance: none; appearance: none; width: 26px; height: 26px; flex: 0 0 auto; margin: 0;
+  border: 2px solid var(--pink); border-radius: 7px; background: rgba(0,0,0,.25); display: grid; place-items: center;
+}
+.check input[type=checkbox]::after { content: "✓"; color: #fff; font-weight: 900; font-size: 18px; line-height: 1; transform: scale(0); transition: transform .12s; }
+.check input[type=checkbox]:checked { background: var(--pink); }
+.check input[type=checkbox]:checked::after { transform: scale(1); }
+.check:has(input:checked) { color: #fff; font-weight: 600; }
 .team-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .team-btn { border: 2px solid var(--c); background: var(--panel); border-radius: 14px; padding: 16px 10px; display: flex; flex-direction: column; gap: 4px; }
 .team-btn b { color: var(--c); font-size: 17px; }
@@ -235,7 +243,7 @@ select option { color: #000; }
 .slot.voted { border-color: var(--cyan); color: #fff; }
 .slot.chosen { border: 2px solid var(--pink); background: rgba(255,45,149,.25); color: #fff; }
 .votes { background: var(--cyan); color: #1a0b33; border-radius: 99px; padding: 1px 8px; font-size: 12px; }
-.guess select, .guess input { margin: 6px 0; }
+.guess select, .guess input:not([type=checkbox]) { margin: 6px 0; }
 .guess.ro div { margin: 4px 0; }
 
 .reveal-phone { text-align: center; }
@@ -255,10 +263,27 @@ select option { color: #000; }
 }
 
 /* terminar partida y espera de la canción */
-.end-btn { position: fixed; right: 72px; bottom: 18px; z-index: 40; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 10px 16px; font-size: 15px; color: var(--muted); opacity: .55; }
+.tv-tools { position: fixed; right: 72px; bottom: 18px; z-index: 40; display: flex; gap: 8px; }
+.end-btn { background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 10px 16px; font-size: 15px; color: var(--muted); opacity: .55; }
 .end-btn:hover { opacity: 1; color: #fff; }
 .timer.wait { border-radius: 50%; border: 3px dashed rgba(255,255,255,.25); animation: spinwait 3s linear infinite; }
 .timer.wait span, .timer.wait small { animation: spinwait 3s linear infinite reverse; }
 @keyframes spinwait { to { transform: rotate(360deg); } }
 .end-game { margin-top: 28px; font-size: 15px; color: var(--muted); }
 .version { margin-top: 18px; font-size: 13px; color: var(--muted); opacity: .6; }
+
+.close-room { margin-top: 18px; width: auto; }
+.finished .close-room { pointer-events: auto; }
+/* avisos del móvil: pantalla desconectada, sin red */
+.netbar { position: fixed; left: 0; right: 0; top: 0; z-index: 60; background: #b3261e; color: #fff; text-align: center; padding: calc(env(safe-area-inset-top) + 8px) 12px 8px; font-weight: 600; font-size: 15px; }
+.leave { margin-top: 22px; }
+.code-input { text-transform: uppercase; }
+
+/* handicap */
+.hc-badge { display: inline-block; font-size: .75em; padding: 2px 8px; margin: 2px 4px 2px 0; border-radius: 999px; background: color-mix(in srgb, var(--c, #fff) 25%, transparent); border: 1px solid var(--c, var(--line)); white-space: nowrap; }
+.hc-team { border-left: 4px solid var(--c); padding: 8px 0 4px 10px; margin: 10px 0; }
+.hint-box { background: #ffd54a22; border: 1px solid #ffd54a; border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
+.hint-box small { display: block; color: var(--muted); font-size: 12px; }
+.hint-box.expert { background: #7c4dff22; border-color: #7c4dff; }
+.tv-hint { display: block; color: #ffd54a; font-weight: 700; font-size: clamp(14px, 2.2vh, 26px); }
+.end-btn.skip { opacity: 1; color: #fff; border-color: var(--pink); }

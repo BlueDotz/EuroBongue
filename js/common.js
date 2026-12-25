@@ -32,6 +32,31 @@ export const DEFAULT_SETTINGS = {
   startOffset: 30,      // segundo del vídeo en el que empieza a sonar
 };
 
+// ---------- Handicap por equipo ----------
+// settings.hc[i] = { less: cartas menos para ganar, tokens: tokens extra al empezar,
+//                    hint: none|country|artist|title|random, expert: también hay que acertar el país }
+export const HINTS = { none: "Sin pista", country: "País", artist: "Artista", title: "Título", random: "Aleatoria" };
+export function handicap(s, i) {
+  const h = s?.hc?.[i] || {};
+  return { less: Number(h.less) || 0, tokens: Number(h.tokens) || 0, hint: h.hint || "none", expert: !!h.expert };
+}
+export function cardsToWinFor(s, i) { return Math.max(3, s.cardsToWin - handicap(s, i).less); }
+export function hintText(song, hint) {
+  if (hint === "country") return `País: ${COUNTRIES[song.cc] || ALL_COUNTRIES.find((c) => c[0] === song.cc)?.[1] || song.cc}`;
+  if (hint === "artist") return `Artista: ${song.artist}`;
+  if (hint === "title") return `Título: ${song.title}`;
+  return "";
+}
+// Etiquetas cortas para la tele y el móvil
+export function handicapBadges(s, i) {
+  const h = handicap(s, i), out = [];
+  if (h.less) out.push(`🎯 ${cardsToWinFor(s, i)} cartas`);
+  if (h.tokens) out.push(`🪙 +${h.tokens}`);
+  if (h.hint !== "none") out.push(`💡 ${h.hint === "random" ? "Pista" : "Pista: " + HINTS[h.hint].toLowerCase()}`);
+  if (h.expert) out.push("🎓 Experto");
+  return out;
+}
+
 export const MODES = {
   all: "Todas las canciones",
   winners: "Solo ganadoras",
@@ -170,7 +195,7 @@ export async function keepAwake() {
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && wakeLock) keepAwake(); });
 
 // Versión del juego: súbela (y la de version.json) en cada publicación.
-export const VERSION = 4;
+export const VERSION = 6;
 const APP_FILES = ["index.html", "tv.html", "play.html", "css/style.css", "js/tv.js", "js/play.js", "js/common.js",
   "js/songs.js", "js/db.js", "js/firebase-config.js", "manifest.webmanifest"];
 

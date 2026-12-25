@@ -4,6 +4,7 @@ import { getDB, isLocalMode } from "./db.js";
 import {
   SONGS, COUNTRIES, TEAM_COLORS, TEAM_NAMES, DEFAULT_SETTINGS, MODES, arr, flagHTML, placeText,
   deckFor, shuffle, insertSorted, slotIsCorrect, matchTitle, matchArtist, roomFromURL, escapeHTML,
+  handicap, cardsToWinFor, hintText, handicapBadges,
   keepAwake, localBanner,
   VERSION, publishedVersion, updateAndReload, selfUpdate,
 } from "./common.js";
@@ -40,7 +41,12 @@ function renderStart(room) {
     </div>`;
   document.getElementById("go").onclick = () => boot(room);
   const n = document.getElementById("new");
-  if (n) n.onclick = () => boot(null);
+  if (n) n.onclick = async () => {
+    // la sala anterior se cierra: sus móviles verán "La sala se ha cerrado"
+    const d = await getDB();
+    if (room && (await d.get(`rooms/${room}/meta`))) await d.remove(`rooms/${room}`);
+    boot(null);
+  };
 }
 
 async function boot(room) {
@@ -54,9 +60,39 @@ async function boot(room) {
   const url = new URL(location.href);
   url.searchParams.set("room", code);
   history.replaceState(null, "", url);
-  db.on(base, (v) => { state = v; onState(); });
-  setInterval(tick, 250);
+  unsub = db.on(base, (v) => { state = v; onState(); });
+  timers.push(setInterval(tick, 250));
+  // latido: los móviles saben así que la pantalla sigue abierta
+  const beat = () => state && db.update(base, { "meta/alive": Date.now() });
+  timers.push(setInterval(beat, 10000));
+  // si la pestaña se cierra o se cae la red, Firebase lo marca al momento
+  db.onConnected?.((ok) => {
+    if (!ok || !base) return;
+    db.update(base, { "meta/tvOff": null, "meta/alive": Date.now() });
+    db.onDisconnectSet(`${base}/meta/tvOff`, Date.now());
+  });
 }
+
+let unsub = null;
+const timers = [];
+
+// Cierra la sala para todos: la borra de la base de datos y vuelve a la portada.
+async function closeRoom() {
+  if (!confirm(`¿Cerrar la sala ${code}? Los móviles verán que se ha cerrado.`)) return;
+  const old = base;
+  timers.splice(0).forEach(clearInterval);
+  if (unsub) unsub();
+  unsub = null; base = null; state = null;
+  stopSong();
+  $overlay.className = ""; $overlay.innerHTML = "";
+  if (old) await db.onDisconnectSet(`${old}/meta/tvOff`, null).catch(() => {});
+  await db.remove(old);
+  const url = new URL(location.href);
+  url.searchParams.delete("room");
+  history.replaceState(null, "", url);
+  renderStart(null);
+}
+window.closeRoom = closeRoom;
 
 async function createRoom() {
   const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -139,6 +175,10 @@ function handleAction(a) {
         }
       }
       break;
+    case "hostSkip":
+      // el anfitrión cambia la canción sin gastar tokens (p. ej. si sale un anuncio)
+      if (phase === "playing" && turn && ["spin", "listen", "answer"].includes(turn.stage) && a.pid === state.meta.hostId) hostSkip();
+      break;
     case "exchange": {
       const t = playerTeam(a.pid);
       if (phase !== "playing" || t == null || !isCaptain(a.pid, t)) break;
@@ -169,7 +209,7 @@ function startGame() {
       const c = deck.pop();
       up[`teams/${i}/timeline`] = [c];
       up[`teams/${i}/lastCard`] = c;
-      up[`teams/${i}/tokens`] = s.startTokens;
+      up[`teams/${i}/tokens`] = Math.min(s.maxTokens, s.startTokens + handicap(s, i).tokens);
     } else {
       up[`teams/${i}/timeline`] = null;
     }
@@ -189,11 +229,14 @@ function newCard(team, extra = {}, deck = arr(state.game.deck), turnNo = state.g
   if (!deck.length) { finish(extra); return; }
   deck = deck.slice();
   const card = deck.pop();
+  // pista del handicap: fija o una al azar en cada turno
+  let hint = handicap(settings(), team).hint;
+  if (hint === "random") hint = ["country", "artist", "title"][Math.floor(Math.random() * 3)];
   db.update(base, {
     ...extra,
     "game/deck": deck,
     "game/turnNo": turnNo + 1,
-    turn: { team, card, stage: "spin", turnNo: turnNo + 1, left: null, ytIndex: 0 },
+    turn: { team, card, stage: "spin", turnNo: turnNo + 1, left: null, ytIndex: 0, hint: hint === "none" ? null : hint },
   });
 }
 
@@ -216,11 +259,17 @@ function resolveTurn(timeout = false) {
   placed = slotIsCorrect(tl, slot, turn.card);
 
   const g = turn.guess || {};
-  const countryOk = g.country === song.cc;
-  const titleOk = matchTitle(g.title, song.title);
-  const artistOk = matchArtist(g.artist, song.artist);
+  const h = handicap(s, turn.team);
+  // lo que da la pista cuenta como acertado
+  const countryOk = g.country === song.cc || turn.hint === "country";
+  const titleOk = matchTitle(g.title, song.title) || turn.hint === "title";
+  const artistOk = matchArtist(g.artist, song.artist) || turn.hint === "artist";
   let gain = 0;
   const notes = [];
+  if (h.expert && placed && !countryOk) {
+    placed = false;
+    notes.push("Modo experto: el año estaba bien, pero hacía falta acertar también el país");
+  }
   if (countryOk && (titleOk || artistOk)) {
     gain += 1; notes.push("+1 token por país y " + (titleOk ? "título" : "cantante"));
     if (song.place === 0) { gain += 1; notes.push("+1 token extra: ¡era una nul points!"); }
@@ -242,7 +291,7 @@ function resolveTurn(timeout = false) {
     "turn/result": { placed, slot: slot ?? null, countryOk, titleOk, artistOk, delta: tokens - before, notes, timeout },
   };
   if (placed) { up[`teams/${turn.team}/timeline`] = newTl; up[`teams/${turn.team}/lastCard`] = turn.card; }
-  if (newTl.length >= s.cardsToWin) up["meta/winner"] = turn.team;
+  if (newTl.length >= cardsToWinFor(s, turn.team)) up["meta/winner"] = turn.team;
   db.update(base, up);
 }
 
@@ -250,9 +299,22 @@ function nextTurn() {
   if (state.meta.winner != null) { finish(); return; }
   const g = state.game;
   const order = arr(g.order);
-  const turnIdx = (g.turnIdx + 1) % order.length;
+  const withPlayers = new Set(playersOf().map((p) => p.team));
+  let turnIdx = (g.turnIdx + 1) % order.length;
+  for (let k = 0; k < order.length && !withPlayers.has(order[turnIdx]); k++) turnIdx = (turnIdx + 1) % order.length;
   db.update(base, { "game/turnIdx": turnIdx }).then(() => newCard(order[turnIdx]));
 }
+
+function hostSkip() {
+  const turn = state.turn;
+  if (!turn) return;
+  newCard(turn.team);
+  toast("Canción cambiada por el anfitrión");
+}
+window.hostSkip = () => {
+  const t = state?.turn;
+  if (state?.meta?.phase === "playing" && t && ["spin", "listen", "answer"].includes(t.stage)) hostSkip();
+};
 
 function exchange(t) {
   const s = settings();
@@ -269,9 +331,10 @@ function exchange(t) {
     [`teams/${t}/lastCard`]: card,
     flash: { type: "exchange", team: t, card, ts: Date.now() },
   };
-  if (tl.length >= s.cardsToWin) up["meta/winner"] = t;
+  const won = tl.length >= cardsToWinFor(s, t);
+  if (won) up["meta/winner"] = t;
   db.update(base, up);
-  if (tl.length >= s.cardsToWin && state.turn?.stage !== "reveal") setTimeout(() => finish(), 6000);
+  if (won && state.turn?.stage !== "reveal") setTimeout(() => finish(), 6000);
 }
 
 function finish(extra = {}) {
@@ -543,6 +606,7 @@ function renderLobby() {
           ${teamsOf().slice(0, n).map((t, i) => `
             <div class="lobby-team" style="--c:${t.color}">
               <h3>${escapeHTML(t.name)}</h3>
+              ${handicapBadges(settings(), i).map((b) => `<span class="hc-badge">${b}</span>`).join("")}
               <ul>${players.filter((p) => p.team === i).map((p) => `
                 <li>${p.id === t.captain ? "⭐ " : ""}${escapeHTML(p.name)}${p.id === state.meta.hostId ? " <small>(anfitrión)</small>" : ""}</li>`).join("") || `<li class="empty">Esperando jugadores…</li>`}
               </ul>
@@ -553,6 +617,7 @@ function renderLobby() {
           <div><b>Para ganar:</b> ${settings().cardsToWin} cartas</div>
           <p class="hint">El primero en unirse es el anfitrión: configura la partida y la empieza desde su móvil.</p>
         </div>
+        <button class="btn ghost small close-room" onclick="closeRoom()">Cerrar sala</button>
       </div>
     </div>
     ${muteButton()}`;
@@ -568,7 +633,12 @@ function muteButton() {
 }
 
 function endButton() {
-  return `<button class="end-btn" onclick="endGame()" title="Terminar partida">⏹ Terminar</button>`;
+  const t = state.turn;
+  const canSkip = state.meta.phase === "playing" && t && ["spin", "listen", "answer"].includes(t.stage);
+  return `<div class="tv-tools">
+    ${canSkip ? `<button class="end-btn skip" onclick="hostSkip()" title="Cambiar esta canción por otra">⏭ Saltar canción</button>` : ""}
+    <button class="end-btn" onclick="endGame()" title="Terminar partida">⏹ Terminar</button>
+  </div>`;
 }
 
 function cardHTML(id, extra = "") {
@@ -599,7 +669,7 @@ function renderGame() {
     <header class="tv-head">
       <div class="logo small">Euro<span>Bongue</span></div>
       <div class="turn-info" style="--c:${active != null ? state.teams[active].color : "#fff"}">
-        ${t && state.meta.phase === "playing" ? `<span class="who">Turno de <b>${escapeHTML(state.teams[active].name)}</b></span><span class="stage">${stageText}</span>` : ""}
+        ${t && state.meta.phase === "playing" ? `<span class="who">Turno de <b>${escapeHTML(state.teams[active].name)}</b></span><span class="stage">${stageText}</span>${t.hint && ["listen", "answer"].includes(t.stage) ? `<span class="tv-hint">💡 ${escapeHTML(hintText(SONGS[t.card], t.hint))}</span>` : ""}` : ""}
       </div>
       <div class="music-slot" id="musicSlot"></div>
       ${t?.wait && ["listen", "answer"].includes(t.stage) ? waitHTML() : left != null && ["listen", "answer"].includes(t?.stage) ? timerHTML(left, total, t.stage) : `<div class="timer-ph"></div>`}
@@ -640,8 +710,9 @@ function teamRow(team, i, isActive) {
     <section class="team-row ${isActive ? "active" : ""}" style="--c:${team.color}">
       <div class="team-head">
         <h3>${escapeHTML(team.name)}</h3>
-        <div class="score"><b>${tl.length}</b>/${s.cardsToWin}</div>
-        <div class="progress"><i style="width:${Math.min(100, (tl.length / s.cardsToWin) * 100)}%"></i></div>
+        ${handicapBadges(s, i).map((b) => `<span class="hc-badge">${b}</span>`).join("")}
+        <div class="score"><b>${tl.length}</b>/${cardsToWinFor(s, i)}</div>
+        <div class="progress"><i style="width:${Math.min(100, (tl.length / cardsToWinFor(s, i)) * 100)}%"></i></div>
         <div class="tokens" title="Tokens">${Array.from({ length: s.maxTokens }, (_, k) => `<i class="${k < tokens ? "on" : ""}"></i>`).join("")}</div>
       </div>
       <div class="timeline">${cards.join("")}</div>
@@ -720,7 +791,7 @@ function showReveal() {
           ${t.winnerBet ? `<li>${ok(song.place === 1)} Apostó a que fue ganadora</li>` : ""}
         </ul>
         ${(r.notes || []).length ? `<div class="notes">${arr(r.notes).map((x) => `<div>${escapeHTML(x)}</div>`).join("")}</div>` : ""}
-        ${state.meta.winner != null ? `<div class="winner-soon">🏆 ¡${escapeHTML(state.teams[state.meta.winner].name)} llega a ${settings().cardsToWin} cartas!</div>` : ""}
+        ${state.meta.winner != null ? `<div class="winner-soon">🏆 ¡${escapeHTML(state.teams[state.meta.winner].name)} llega a ${cardsToWinFor(settings(), state.meta.winner)} cartas!</div>` : ""}
         <p class="hint">El anfitrión o el capitán pasa al siguiente turno desde el móvil</p>
       </div>
     </div>`;
@@ -740,6 +811,7 @@ function showFinished() {
       ${state.meta.endedEarly ? `<p class="hint">Partida terminada antes de tiempo</p>` : ""}
       <ol>${ranking.map((i) => `<li style="--c:${state.teams[i].color}"><b>${escapeHTML(state.teams[i].name)}</b> · ${timeline(i).length} cartas · ${state.teams[i].tokens || 0} tokens</li>`).join("")}</ol>
       <p class="hint">El anfitrión puede empezar otra partida desde su móvil</p>
+      <button class="btn ghost small close-room" onclick="closeRoom()">Cerrar sala</button>
     </div>`;
 }
 

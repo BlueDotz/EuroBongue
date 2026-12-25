@@ -1,5 +1,5 @@
 // Service worker mínimo: red primero (para recibir siempre la última versión), caché como respaldo.
-const CACHE = "eurobongue-v5";
+const CACHE = "eurobongue-v6";
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(
   caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())
